@@ -9,6 +9,8 @@
 //! Devices belong to the handle that plugged them in: if PearController
 //! exits or crashes, Windows closes the handle and the driver unplugs them.
 
+#![allow(non_camel_case_types, clippy::upper_case_acronyms)]
+
 use crate::usb::UsbDevice;
 use pc_core::io::{Feedback, VirtualPad};
 use pc_core::{OutputKind, PadState};
@@ -296,7 +298,7 @@ impl PearBusPad {
             match bus.ioctl(proto::IOCTL_PLUGIN, &device.identity.encode(), &mut []) {
                 Ok(_) => break (serial, device),
                 // ERROR_ALREADY_EXISTS / name collision: try the next serial.
-                Err(e) if attempt < 8 && matches!(e.raw_os_error(), Some(183 | 0xB7)) => attempt += 1,
+                Err(e) if attempt < 8 && e.raw_os_error() == Some(183) => attempt += 1,
                 Err(e) => return Err(e),
             }
         };

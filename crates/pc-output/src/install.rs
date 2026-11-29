@@ -7,6 +7,8 @@
 //! root-enumerated `Root\PearBus` device and binds the driver to it — the
 //! same steps as `devcon install`, done with SetupAPI directly.
 
+#![allow(non_camel_case_types, clippy::upper_case_acronyms)]
+
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};

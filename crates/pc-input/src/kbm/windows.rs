@@ -6,6 +6,8 @@
 //! controller. While capturing, the cursor is pinned at the screen centre
 //! and mouse motion is measured relative to it.
 
+#![allow(non_camel_case_types, clippy::upper_case_acronyms)]
+
 use super::{KbmEvent, KbmSink};
 use crate::Backend;
 use pc_core::kbm::{from_windows_vk, keys};

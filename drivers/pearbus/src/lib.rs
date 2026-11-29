@@ -88,7 +88,7 @@ fn attributes(ty: Option<&'static ContextType>, cleanup: PFN_WDF_OBJECT_CONTEXT_
         Size: core::mem::size_of::<WDF_OBJECT_ATTRIBUTES>() as ULONG,
         ExecutionLevel: _WDF_EXECUTION_LEVEL::WdfExecutionLevelInheritFromParent,
         SynchronizationScope: _WDF_SYNCHRONIZATION_SCOPE::WdfSynchronizationScopeInheritFromParent,
-        ContextTypeInfo: ty.map_or(core::ptr::null(), |t| &t.0),
+        ContextTypeInfo: ty.map_or(core::ptr::null(), |t| &t.0 as *const WDF_OBJECT_CONTEXT_TYPE_INFO),
         EvtCleanupCallback: cleanup,
         ..WDF_OBJECT_ATTRIBUTES::default()
     }

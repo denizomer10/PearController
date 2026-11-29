@@ -1,0 +1,3 @@
+# wdk-build requires the static CRT for kernel binaries.
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]

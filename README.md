@@ -7,16 +7,18 @@
 Use any controller as any other: a DualSense or Switch 2 Pro Controller as an Xbox One pad,
 an Xbox 360 pad as an Xbox One pad, an Xbox pad as a DualSense or Switch Pro Controller —
 with rumble, lights and motion carried across, and under a millisecond of added latency.
+Or play gamepad-only games with **keyboard and mouse**, presented to the game as a real
+Xbox controller.
 
 [![CI](https://github.com/denizomer10/PearController/actions/workflows/ci.yml/badge.svg)](https://github.com/denizomer10/PearController/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
-![Rust](https://img.shields.io/badge/rust-1.80%2B-orange.svg)
+![Rust](https://img.shields.io/badge/rust-1.95%2B-orange.svg)
 
 </div>
 
-> **Status: early development (phase A of the [roadmap](#roadmap)).** The protocol and
-> mapping core is implemented and tested; platform backends, the virtual-controller drivers
-> and the user interface are in progress. It is not yet usable as an application.
+> **Status: alpha.** Every part of the [roadmap](#roadmap) up to the Windows driver is
+> implemented and unit-tested, but it has not yet been tested on real controllers. Expect
+> rough edges; bug reports with your controller model and OS are very welcome.
 
 ---
 
@@ -44,6 +46,7 @@ with rumble, lights and motion carried across, and under a millisecond of added 
 | DualSense, DualSense Edge (USB / Bluetooth) | ✓ | ✓ (DualSense) |
 | Switch Pro Controller, Joy-Con (single or paired) | ✓ | ✓ (Switch Pro) |
 | Switch 2 Pro Controller, Joy-Con 2 (Bluetooth LE) | ✓ | — |
+| **Keyboard & mouse** | ✓ | — |
 
 Every readable controller can be emulated as any target in the right-hand column.
 
@@ -51,12 +54,14 @@ Every readable controller can be emulated as any target in the right-hand column
 
 | | Reading controllers | Virtual controllers |
 |---|---|---|
-| **Linux** | `hidraw`, `evdev`, BlueZ | `uinput` / `uhid` — all identities, no driver; one udev rule installed on first run |
-| **Windows 10/11** | HID, XInput, WinRT Bluetooth LE | **PearBus** driver (Rust, KMDF + UdeCx): XInput Xbox 360/One, HID DualSense/DS4/Switch Pro; installed on first run |
-| **macOS 13+** | IOKit HID, CoreBluetooth, IOUSBHost | DriverKit extension (requires Apple entitlements); PearRuntime-hosted games are supported in-process |
+| **Linux** | `hidraw`, `evdev`; keyboard & mouse via `evdev` | `uinput` / `uhid` — all identities, no driver; one udev rule installed from the app |
+| **Windows 10/11 (x64)** | HID, XInput; keyboard & mouse via low-level hooks | **PearBus** virtual USB bus (Rust, KMDF): XInput Xbox 360/One, HID DualSense/DS4/Switch Pro; installed from the app |
+| **macOS 13+** | IOKit HID; keyboard & mouse via `CGEventTap` | DriverKit extension (planned, needs Apple entitlements); PearRuntime-hosted games are supported in-process |
 
-**Note:** Kernel drivers need a Microsoft signature to load with Secure Boot enabled. Until
-PearBus is signed, Windows emulation works only in test-signing mode.
+**Windows note:** kernel drivers need a Microsoft signature to load with Secure Boot on.
+Until PearBus is signed, the alpha driver is test-signed and loads only in test-signing
+mode (`bcdedit /set testsigning on`, then reboot). Reading controllers and the interface
+work without it.
 
 ## Features
 
@@ -69,18 +74,30 @@ PearBus is signed, Windows emulation works only in test-signing mode.
 - **Feedback passthrough**: rumble, trigger rumble, light bar and player LEDs back to the physical pad
 - **Profiles** per device, stored in a readable `settings.ini`
 - Live input view, latency (p50/p99/max) and report-rate statistics
+- **Keyboard & mouse → gamepad**: WASD to the left stick, mouse to the right stick through a
+  velocity model (sensitivity, smoothing, response curve, anti-dead zone), every key and
+  mouse button bindable; **F8** starts and stops capturing, and while capturing the input
+  reaches only the virtual controller
 
 ## Architecture
 
 ```
-app/pear-controller   Slint UI, tray, headless mode
-crates/pc-core        PadState, mapping profiles, lock-free triple buffer, latency stats, settings
+app/pear-controller   Slint UI, headless and monitor modes, elevated driver installer
+crates/pc-core        PadState, mapping profiles, keyboard & mouse mapper, triple buffer, latency stats, settings
 crates/pc-protocols   Report parsers & encoders, HID descriptors, Switch Pro emulation, Joy-Con combining
-crates/pc-input       Windows / macOS / Linux input backends
-crates/pc-output      Virtual controller backends (uinput/uhid, PearBus client, DriverKit client)
-crates/pc-platform    Settings location, thread priority, hot-plug, autostart
-drivers/              PearBus (Windows) and the macOS DriverKit extension
+crates/pc-input       Controller and keyboard/mouse capture for Windows / macOS / Linux
+crates/pc-engine      Per-device pipeline: map → virtual pad → feedback, Joy-Con pairing, UI views
+crates/pc-output      Virtual controllers: uinput/uhid, PearBus client & installer, USB identities
+crates/pc-platform    Settings location, App Nap opt-out
+crates/pearbus-proto  PearBus protocol and USB device model (no_std, shared with the driver)
+drivers/pearbus       PearBus virtual USB bus driver (KMDF, Rust)
 ```
+
+PearBus is deliberately generic: PearController hands it a complete USB identity
+(descriptors, HID report descriptor, feature reports, vendor replies, Plug and Play ids)
+and Windows loads its own inbox drivers for the new device — `xusb22.sys` for Xbox
+controllers, `hidusb.sys` for HID pads. All controller knowledge lives in portable, tested
+user-mode code, so new identities never require a driver update.
 
 The hot path for each report is
 
@@ -94,26 +111,41 @@ slow down input.
 
 ## Building
 
-Requires Rust 1.80 or newer.
+Requires Rust 1.95 or newer. On Linux, Slint needs
+`libxkbcommon-dev libfontconfig1-dev libwayland-dev libx11-dev`.
 
 ```bash
 cargo build --release
 cargo test --workspace
 ```
 
-The binary is `target/release/PearController`.
+The binary is `target/release/PearController`. Useful flags: `--headless` (no window),
+`--monitor [seconds]` (print live input), `--demo` (interface with a simulated pad).
+
+### Building PearBus
+
+The driver builds on Windows with the WDK (10.0.26100), LLVM 17 and
+[`cargo-wdk`](https://github.com/microsoft/windows-drivers-rs):
+
+```powershell
+cd drivers\pearbus
+cargo wdk build --profile release --target-arch amd64
+```
+
+CI builds and test-signs it on every change (`.github/workflows/driver.yml`) and release
+archives ship it in a `driver` folder next to `PearController.exe`.
 
 ## Roadmap
 
 | Phase | Scope | State |
 |---|---|---|
 | A | Workspace, core types, mapping engine, protocols, tests | ✅ done |
-| B | Input backends: macOS, Linux, Windows | ⏳ next |
-| C | Linux virtual controllers (uinput/uhid), automatic udev setup | planned |
-| D | PearBus Windows driver (Rust, KMDF + UdeCx) and automatic installer | planned |
-| E | Slint interface, tray, profiles, live latency view | planned |
-| F | Optimisation, benchmarks, documentation | planned |
-| G | macOS DriverKit extension, driver signing, installers | planned |
+| B | Input backends: macOS, Linux, Windows | ✅ done |
+| C | Linux virtual controllers (uinput/uhid), udev setup | ✅ done |
+| D | PearBus Windows driver (Rust, KMDF) and automatic installer | ✅ alpha (test-signed) |
+| E | Slint interface, profiles, live view, keyboard & mouse controller | ✅ done |
+| F | Hardware testing, optimisation, benchmarks, tray | ⏳ next |
+| G | macOS DriverKit extension, driver signing (Microsoft attestation), installers | planned |
 
 ## Acknowledgements
 
@@ -134,8 +166,11 @@ DualShock 4 / DualSense report formats. PearController contains no code from the
 PearController; Windows, macOS ve Linux'ta çalışan, tamamen Rust ile yazılmış, düşük
 gecikmeli bir oyun kumandası dönüştürücüsüdür. DualSense veya Switch 2 kumandasını Xbox One,
 Xbox 360 kumandasını Xbox One, Xbox kumandasını DualSense veya Switch Pro olarak
-gösterebilir. Titreşim, ışık ve hareket sensörü de aktarılır. Windows'ta ViGEm veya
-DS4Windows yerine kendi sürücüsünü (PearBus) ilk açılışta otomatik kurar. Linux'ta sürücü
-gerekmez. Proje erken geliştirme aşamasındadır (A aşaması tamamlandı).
+gösterebilir. Titreşim, ışık ve hareket sensörü de aktarılır. Klavye ve fare ile sadece
+gamepad destekleyen oyunlar da oynanabilir (F8 ile yakalama açılır/kapanır; oyun bunu gerçek
+bir Xbox kumandası olarak görür). Windows'ta ViGEm veya DS4Windows yerine kendi Rust
+sürücüsünü (PearBus) uygulamadan tek tıkla kurar; imzalı sürüm yayınlanana kadar test-signing
+modu gerekir. Linux'ta sürücü gerekmez. Proje alfa aşamasındadır; gerçek kumandalarla
+testler sürüyor.
 
 </details>
