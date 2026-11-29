@@ -428,7 +428,7 @@ pub(crate) unsafe fn add_usb_bus_interface(pdo: WDFDEVICE) -> NTSTATUS {
         Interface: (&mut iface as *mut UsbBusInterfaceV1).cast(),
         InterfaceType: &USBDI_GUID,
         SendQueryToParentStack: 0,
-        EvtDeviceProcessQueryInterface: None,
+        EvtDeviceProcessQueryInterfaceRequest: None,
         ImportInterface: 0,
     };
     unsafe { call_unsafe_wdf_function_binding!(WdfDeviceAddQueryInterface, pdo, &mut config) }

@@ -305,7 +305,7 @@ static INTERFACE_GUID: GUID = GUID {
 
 extern "C" fn device_add(_driver: WDFDRIVER, mut init: PWDFDEVICE_INIT) -> NTSTATUS {
     unsafe {
-        call_unsafe_wdf_function_binding!(WdfDeviceInitSetDeviceType, init, FILE_DEVICE_BUS_EXTENDER as DEVICE_TYPE);
+        call_unsafe_wdf_function_binding!(WdfDeviceInitSetDeviceType, init, FILE_DEVICE_BUS_EXTENDER as _);
 
         let mut child_config = WDF_CHILD_LIST_CONFIG {
             Size: core::mem::size_of::<WDF_CHILD_LIST_CONFIG>() as ULONG,
