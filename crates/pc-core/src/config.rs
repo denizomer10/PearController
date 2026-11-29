@@ -106,7 +106,7 @@ impl Settings {
         let key = format!("{vid:04x}:{pid:04x}");
         let rule =
             self.devices.iter().find(|r| r.matcher == id).or_else(|| self.devices.iter().find(|r| r.matcher == key));
-        let enabled = rule.map_or(true, |r| r.enabled);
+        let enabled = rule.is_none_or(|r| r.enabled);
         let profile = rule.and_then(|r| self.profile(&r.profile)).or_else(|| self.profiles.first());
         (profile.unwrap_or_else(|| default_profile()), enabled)
     }
