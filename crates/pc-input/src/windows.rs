@@ -237,8 +237,13 @@ fn hid_paths() -> Vec<String> {
             {
                 continue;
             }
-            let units: Vec<u16> =
-                buf[4..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+            let units: Vec<u16> = buf[4..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|&c| c != 0)
+                .collect();
             out.push(String::from_utf16_lossy(&units));
         }
         SetupDiDestroyDeviceInfoList(set);

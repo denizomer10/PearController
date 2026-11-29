@@ -210,7 +210,7 @@ impl UinputPad {
             if n < 24 {
                 break;
             }
-            for ev in buf[..n - n % 24].chunks_exact(24) {
+            for ev in buf[..n - n % 24].as_chunks::<24>().0.iter() {
                 let ty = u16::from_ne_bytes([ev[16], ev[17]]);
                 let code = u16::from_ne_bytes([ev[18], ev[19]]);
                 let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);

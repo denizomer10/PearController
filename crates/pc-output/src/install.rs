@@ -231,7 +231,7 @@ fn remove_bus_devices() -> usize {
             {
                 continue;
             }
-            let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             let ids = String::from_utf16_lossy(&units);
             if ids.split('\0').any(|id| id.eq_ignore_ascii_case(pearbus_proto::BUS_HARDWARE_ID))
                 && SetupDiCallClassInstaller(DIF_REMOVE, set, &mut data) != 0
