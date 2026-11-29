@@ -41,7 +41,7 @@ impl Decoder {
 
     /// Whether this decoder understands the device's raw reports.
     pub fn supports(kind: DeviceKind) -> bool {
-        kind != DeviceKind::Generic
+        !matches!(kind, DeviceKind::Generic | DeviceKind::KeyboardMouse)
     }
 
     /// Steps to run once after the device is opened.
@@ -109,7 +109,7 @@ impl Decoder {
             Switch2Pro | Switch2JoyConLeft | Switch2JoyConRight | Switch2GameCube => {
                 switch2::parse(self.kind, report, &mut self.sw2_cal)
             }
-            JoyConPair | Switch2JoyConPair | Generic => None,
+            JoyConPair | Switch2JoyConPair | KeyboardMouse | Generic => None,
         }
     }
 }

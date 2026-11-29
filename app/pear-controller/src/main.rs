@@ -1,9 +1,14 @@
 //! PearController — low-latency, cross-platform gamepad translation.
 //!
-//! Until the Slint interface lands (phase E) the binary offers:
-//!
-//! * `PearController` — platform summary and settings;
-//! * `PearController --monitor [seconds]` — live view of connected controllers.
+//! * `PearController` — the Slint user interface;
+//! * `PearController --headless` — translate without a window;
+//! * `PearController --monitor [seconds]` — print live input of connected controllers;
+//! * `PearController --summary` — platform summary and settings.
+
+// No console window for the GUI on Windows; CLI modes attach to the parent console.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod gui;
 
 use pc_core::io::DeviceInfo;
 use pc_core::latency::RateMeter;
@@ -15,12 +20,99 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    pc_platform::keep_responsive();
+    if args.first().is_some_and(|a| a != "--demo") {
+        attach_console();
+    }
     match args.first().map(String::as_str) {
         Some("--monitor") => monitor(args.get(1).and_then(|s| s.parse().ok())),
-        Some("--help" | "-h") => {
-            println!("usage: PearController [--monitor [seconds]]");
+        Some("--summary") => summary(),
+        Some("--headless") => headless(),
+        #[cfg(windows)]
+        Some("--install-driver") => {
+            let r = pc_output::install::install_elevated();
+            if let Err(e) = &r {
+                eprintln!("PearBus installation failed: {e}");
+            }
+            std::process::exit(pc_output::install::exit_code(&r));
         }
-        _ => summary(),
+        #[cfg(windows)]
+        Some("--uninstall-driver") => {
+            let r = pc_output::install::uninstall_elevated();
+            std::process::exit(pc_output::install::exit_code(&r));
+        }
+        Some("--help" | "-h") => {
+            println!("usage: PearController [--headless | --monitor [seconds] | --summary | --install-driver | --uninstall-driver]");
+        }
+        None | Some("--demo") => {
+            if let Err(e) = gui::run(args.first().is_some_and(|a| a == "--demo")) {
+                eprintln!("PearController: cannot open the window ({e}); try --headless");
+                std::process::exit(1);
+            }
+        }
+        Some(other) => {
+            eprintln!("unknown option {other}; see --help");
+            std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn attach_console() {
+    extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}
+
+/// Translate controllers with the saved settings and no window.
+fn headless() {
+    let (settings, warnings) = pc_platform::load_settings();
+    for w in &warnings {
+        eprintln!("settings: {w}");
+    }
+    pc_input::set_hide_physical(settings.general.hide_physical);
+    pc_input::set_high_priority(settings.general.high_priority);
+    let kbm_profile = settings.kbm.clone();
+    let engine = pc_engine::Engine::new(settings);
+    let backend = match pc_input::start(engine.sink()) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("input backend failed: {e}");
+            std::process::exit(1);
+        }
+    };
+    println!("PearController headless on {} ({}) — Ctrl+C to quit", pc_platform::PLATFORM, backend.apis().join(", "));
+    let _kbm = if kbm_profile.enabled {
+        let toggle = pc_core::kbm::key_name(kbm_profile.toggle_key).unwrap_or_default().to_uppercase();
+        match pc_engine::KbmController::start(engine.sink(), kbm_profile) {
+            Ok(c) => {
+                println!("keyboard & mouse controller ready — press {toggle} to capture");
+                Some(c)
+            }
+            Err(e) => {
+                eprintln!("keyboard & mouse capture unavailable: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        for d in engine.devices() {
+            println!(
+                "  {:<28} → {:<22} {}{}",
+                d.info.name,
+                d.output.display_name(),
+                if d.output_active { "active" } else { "inactive" },
+                d.error.map(|e| format!(" ({e})")).unwrap_or_default()
+            );
+        }
     }
 }
 
@@ -65,7 +157,7 @@ fn pressed_names(b: Buttons) -> String {
 }
 
 impl Sink for Monitor {
-    fn connected(&self, info: &DeviceInfo) {
+    fn connected(&self, info: &DeviceInfo, _feedback: Option<Box<dyn pc_input::FeedbackSink>>) {
         println!(
             "+ {} [{}] {:?} {:04x}:{:04x} id={}",
             info.name,

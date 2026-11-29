@@ -8,8 +8,9 @@
 //! (and `/dev/input`) for hot-plug.
 
 use crate::decoder::{Decoder, InitStep};
+use crate::feedback::FeedbackEncoder;
 use crate::{Backend, Sink};
-use pc_core::io::{DeviceInfo, Transport};
+use pc_core::io::{DeviceInfo, Feedback, FeedbackSink, Transport};
 use pc_core::pad::{trigger_from, Buttons, PadState};
 use pc_core::DeviceKind;
 use std::collections::HashSet;
@@ -37,6 +38,35 @@ const IN_CLOEXEC: c_int = 0o2000000;
 /// `_IOC(dir, type, nr, size)` as used by the generic Linux ioctl encoding.
 const fn ioc(dir: u64, ty: u8, nr: u8, size: u64) -> c_ulong {
     ((dir << 30) | (size << 16) | ((ty as u64) << 8) | nr as u64) as c_ulong
+}
+
+/// `EVIOCGRAB` = `_IOW('E', 0x90, int)`.
+const EVIOCGRAB: c_ulong = ioc(1, b'E', 0x90, 4);
+
+/// Exclusively grab the evdev nodes the kernel created for a hidraw device,
+/// so other applications stop seeing the physical pad. Released on drop.
+fn grab_siblings(hidraw: &Path) -> Vec<File> {
+    let mut grabbed = Vec::new();
+    if !crate::hide_physical() {
+        return grabbed;
+    }
+    let Some(name) = hidraw.file_name() else { return grabbed };
+    let inputs = Path::new("/sys/class/hidraw").join(name).join("device/input");
+    let Ok(dir) = std::fs::read_dir(inputs) else { return grabbed };
+    for input in dir.flatten() {
+        let Ok(nodes) = std::fs::read_dir(input.path()) else { continue };
+        for n in nodes.flatten() {
+            let fname = n.file_name().to_string_lossy().into_owned();
+            if fname.starts_with("event") {
+                if let Ok(f) = File::open(Path::new("/dev/input").join(&fname)) {
+                    if unsafe { ioctl(f.as_raw_fd(), EVIOCGRAB, 1 as c_int) } == 0 {
+                        grabbed.push(f);
+                    }
+                }
+            }
+        }
+    }
+    grabbed
 }
 
 fn hidiocgfeature(len: usize) -> c_ulong {
@@ -105,6 +135,7 @@ struct Shared {
 }
 
 fn run_hidraw(shared: Arc<Shared>, info: HidrawInfo, kind: DeviceKind) {
+    crate::boost_current_thread();
     let transport = if info.bus == 0x05 { Transport::Bluetooth } else { Transport::Usb };
     let file = OpenOptions::new().read(true).write(true).open(&info.node).or_else(|_| File::open(&info.node));
     let Ok(mut file) = file else {
@@ -112,6 +143,7 @@ fn run_hidraw(shared: Arc<Shared>, info: HidrawInfo, kind: DeviceKind) {
         return;
     };
     let mut decoder = Decoder::new(kind, transport);
+    let _grabbed = grab_siblings(&info.node);
     for step in decoder.init_steps() {
         match step {
             InitStep::Output(r) => {
@@ -130,14 +162,13 @@ fn run_hidraw(shared: Arc<Shared>, info: HidrawInfo, kind: DeviceKind) {
         format!("{}:{}", if transport == Transport::Bluetooth { "bt" } else { "usb" }, info.uniq)
     };
     let name = if info.name.is_empty() { kind.display_name().to_string() } else { info.name.clone() };
-    shared.sink.connected(&DeviceInfo {
-        id: id.clone(),
-        name,
-        kind,
-        transport,
-        vendor_id: info.vid,
-        product_id: info.pid,
+    let fb: Option<Box<dyn FeedbackSink>> = file.try_clone().ok().map(|f| {
+        Box::new(HidrawFeedback { file: f, encoder: FeedbackEncoder::new(kind, transport) }) as Box<dyn FeedbackSink>
     });
+    shared.sink.connected(
+        &DeviceInfo { id: id.clone(), name, kind, transport, vendor_id: info.vid, product_id: info.pid },
+        fb,
+    );
     let mut buf = [0u8; 512];
     while shared.running.load(Ordering::Relaxed) {
         match file.read(&mut buf) {
@@ -152,6 +183,21 @@ fn run_hidraw(shared: Arc<Shared>, info: HidrawInfo, kind: DeviceKind) {
     }
     shared.sink.disconnected(&id);
     shared.open.lock().unwrap().remove(&info.node);
+}
+
+/// Writes output reports to a hidraw node.
+struct HidrawFeedback {
+    file: File,
+    encoder: FeedbackEncoder,
+}
+
+impl FeedbackSink for HidrawFeedback {
+    fn send(&mut self, fb: Feedback) -> std::io::Result<()> {
+        match self.encoder.encode(fb) {
+            Some(r) => self.file.write_all(&r),
+            None => Ok(()),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -233,26 +279,65 @@ fn apply_event(s: &mut PadState, ranges: &[AbsRange; 6], ty: u16, code: u16, val
     false
 }
 
+/// Force-feedback rumble on an evdev node (xpad).
+struct EvdevRumble {
+    file: File,
+    effect: i16,
+}
+
+/// `EVIOCSFF` = `_IOW('E', 0x80, struct ff_effect)` (48 bytes on 64-bit).
+const EVIOCSFF: c_ulong = ioc(1, b'E', 0x80, 48);
+const EV_FF: u16 = 0x15;
+const FF_RUMBLE: u16 = 0x50;
+
+impl FeedbackSink for EvdevRumble {
+    fn send(&mut self, fb: Feedback) -> std::io::Result<()> {
+        let Feedback::Rumble { strong, weak } = fb else { return Ok(()) };
+        // struct ff_effect: type, id, direction, trigger(4), replay(4), union at 16.
+        let mut effect = [0u8; 48];
+        effect[0..2].copy_from_slice(&FF_RUMBLE.to_ne_bytes());
+        effect[2..4].copy_from_slice(&self.effect.to_ne_bytes());
+        effect[10..12].copy_from_slice(&1000u16.to_ne_bytes()); // replay length (ms)
+        effect[16..18].copy_from_slice(&(strong as u16 * 257).to_ne_bytes());
+        effect[18..20].copy_from_slice(&(weak as u16 * 257).to_ne_bytes());
+        if unsafe { ioctl(self.file.as_raw_fd(), EVIOCSFF, effect.as_mut_ptr()) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        self.effect = i16::from_ne_bytes([effect[2], effect[3]]);
+        let mut ev = [0u8; 24];
+        ev[16..18].copy_from_slice(&EV_FF.to_ne_bytes());
+        ev[18..20].copy_from_slice(&(self.effect as u16).to_ne_bytes());
+        ev[20..24].copy_from_slice(&i32::from(strong != 0 || weak != 0).to_ne_bytes());
+        self.file.write_all(&ev)
+    }
+}
+
 fn read_sys(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
 fn run_evdev(shared: Arc<Shared>, node: PathBuf, kind: DeviceKind, vid: u16, pid: u16, name: String) {
+    crate::boost_current_thread();
     let Ok(mut file) = File::open(&node) else {
         shared.open.lock().unwrap().remove(&node);
         return;
     };
     let fd = file.as_raw_fd();
+    if crate::hide_physical() {
+        // We keep receiving events on our grabbed descriptor; others do not.
+        unsafe { ioctl(fd, EVIOCGRAB, 1 as c_int) };
+    }
     let ranges = [0u16, 1, 2, 3, 4, 5].map(|a| abs_range(fd, a));
     let id = format!("evdev:{}", node.display());
-    shared.sink.connected(&DeviceInfo {
-        id: id.clone(),
-        name,
-        kind,
-        transport: Transport::Usb,
-        vendor_id: vid,
-        product_id: pid,
-    });
+    let fb: Option<Box<dyn FeedbackSink>> = OpenOptions::new()
+        .write(true)
+        .open(&node)
+        .ok()
+        .map(|f| Box::new(EvdevRumble { file: f, effect: -1 }) as Box<dyn FeedbackSink>);
+    shared.sink.connected(
+        &DeviceInfo { id: id.clone(), name, kind, transport: Transport::Usb, vendor_id: vid, product_id: pid },
+        fb,
+    );
     let mut state = PadState::default();
     // struct input_event on 64-bit: timeval (16) + type (2) + code (2) + value (4).
     let mut buf = [0u8; 24 * 64];
@@ -397,6 +482,7 @@ mod tests {
         // HIDIOCGFEATURE(64) and EVIOCGABS(ABS_X) as defined by the kernel headers.
         assert_eq!(hidiocgfeature(64), 0xC040_4807);
         assert_eq!(eviocgabs(0), 0x8018_4540);
+        assert_eq!(EVIOCGRAB, 0x4004_4590);
     }
 
     #[test]

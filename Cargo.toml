@@ -1,11 +1,15 @@
 [workspace]
 resolver = "2"
+# The kernel driver needs the WDK and builds on its own (see drivers/pearbus).
+exclude = ["drivers/pearbus"]
 members = [
     "crates/pc-core",
     "crates/pc-protocols",
     "crates/pc-input",
     "crates/pc-output",
     "crates/pc-platform",
+    "crates/pc-engine",
+    "crates/pearbus-proto",
     "app/pear-controller",
 ]
 

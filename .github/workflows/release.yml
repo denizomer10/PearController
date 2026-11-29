@@ -11,8 +11,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  driver:
+    uses: ./.github/workflows/driver.yml
+
   build:
     name: ${{ matrix.name }}
+    needs: driver
     strategy:
       fail-fast: false
       matrix:
@@ -35,16 +39,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libfontconfig1-dev libwayland-dev libx11-dev
       - name: Test
         run: cargo test --workspace --release
       - name: Build
         run: cargo build --release --target ${{ matrix.target }} -p pear-controller
+      - name: Fetch the PearBus driver package
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: pearbus-driver
+          path: driver-package
       - name: Package
         shell: bash
         run: |
           name="PearController-${GITHUB_REF_NAME}-${{ matrix.name }}"
           mkdir -p "dist/$name"
           cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" "dist/$name/"
+          if [ -d driver-package ]; then cp -r driver-package "dist/$name/driver"; fi
           cp README.md LICENSE "dist/$name/"
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then

@@ -16,6 +16,7 @@
 //! profile = Default
 //! ```
 
+use crate::kbm::{key_from_name, key_name, BindTarget, KbmProfile};
 use crate::pad::Buttons;
 use crate::profile::{GyroStick, LayoutMode, OutputKind, Profile, StickSettings, StickTarget};
 use std::fmt::Write as _;
@@ -58,15 +59,44 @@ pub struct Settings {
     pub general: General,
     pub profiles: Vec<Profile>,
     pub devices: Vec<DeviceRule>,
+    pub kbm: KbmProfile,
 }
+
+/// Device id of the captured keyboard & mouse.
+pub const KBM_DEVICE_ID: &str = "kbm";
+/// Profile used by the captured keyboard & mouse (no stick dead zones: the
+/// keyboard/mouse model produces exact deflections).
+pub const KBM_PROFILE: &str = "Keyboard & Mouse";
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { general: General::default(), profiles: vec![Profile::default()], devices: Vec::new() }
+        Self {
+            general: General::default(),
+            profiles: vec![Profile::default()],
+            devices: Vec::new(),
+            kbm: KbmProfile::default(),
+        }
     }
 }
 
 impl Settings {
+    /// Make sure the keyboard & mouse profile and its device rule exist.
+    pub fn ensure_kbm_profile(&mut self) {
+        if self.profile(KBM_PROFILE).is_none() {
+            let zero = StickSettings { deadzone: 0.0, ..StickSettings::default() };
+            self.profiles.push(Profile {
+                name: KBM_PROFILE.into(),
+                left: zero,
+                right: zero,
+                trigger_deadzone: 0.0,
+                ..Profile::default()
+            });
+        }
+        if !self.devices.iter().any(|r| r.matcher == KBM_DEVICE_ID) {
+            self.devices.push(DeviceRule { matcher: KBM_DEVICE_ID.into(), profile: KBM_PROFILE.into(), enabled: true });
+        }
+    }
+
     pub fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.iter().find(|p| p.name == name)
     }
@@ -116,6 +146,29 @@ impl Settings {
                 let _ = writeln!(s, "gyro.hold = {}", buttons_to_str(gs.hold));
             }
         }
+        let k = &self.kbm;
+        let _ = writeln!(s, "\n[kbm]");
+        let _ = writeln!(s, "enabled = {}", k.enabled);
+        let _ = writeln!(s, "toggle = {}", key_name(k.toggle_key).unwrap_or_else(|| "f8".into()));
+        let _ = writeln!(
+            s,
+            "mouse.stick = {}",
+            match k.mouse_stick {
+                Some(StickTarget::Left) => "left",
+                Some(StickTarget::Right) => "right",
+                None => "none",
+            }
+        );
+        let _ = writeln!(s, "mouse.sensitivity = {}", k.mouse_sensitivity);
+        let _ = writeln!(s, "mouse.curve = {}", k.mouse_curve);
+        let _ = writeln!(s, "mouse.anti_deadzone = {}", k.mouse_anti_deadzone);
+        let _ = writeln!(s, "mouse.smoothing_ms = {}", k.mouse_smoothing_ms);
+        let _ = writeln!(s, "walk_scale = {}", k.walk_scale);
+        for (key, target) in &k.binds {
+            if let Some(name) = key_name(*key) {
+                let _ = writeln!(s, "bind.{name} = {}", target.name());
+            }
+        }
         for d in &self.devices {
             let _ = writeln!(s, "\n[device \"{}\"]", d.matcher);
             let _ = writeln!(s, "profile = {}", d.profile);
@@ -127,13 +180,20 @@ impl Settings {
     /// Parse settings; unknown keys are ignored and bad values keep defaults.
     /// Returns the settings plus a list of warnings (line: message).
     pub fn from_ini(text: &str) -> (Self, Vec<String>) {
-        let mut settings = Settings { general: General::default(), profiles: Vec::new(), devices: Vec::new() };
+        let mut settings = Settings {
+            general: General::default(),
+            profiles: Vec::new(),
+            devices: Vec::new(),
+            kbm: KbmProfile::default(),
+        };
+        let mut kbm_binds_seen = false;
         let mut warnings = Vec::new();
         enum Section {
             None,
             General,
             Profile(usize),
             Device(usize),
+            Kbm,
         }
         let mut section = Section::None;
         for (ln, raw) in text.lines().enumerate() {
@@ -148,6 +208,7 @@ impl Settings {
                 };
                 section = match kind {
                     "settings" => Section::General,
+                    "kbm" => Section::Kbm,
                     "profile" => {
                         settings.profiles.push(Profile { name: arg, ..Profile::default() });
                         Section::Profile(settings.profiles.len() - 1)
@@ -181,6 +242,14 @@ impl Settings {
                         "enabled" => parse_bool(value).map(|v| d.enabled = v).is_some(),
                         _ => false,
                     }
+                }
+                Section::Kbm => {
+                    if key.starts_with("bind.") && !kbm_binds_seen {
+                        // An explicit bind list replaces the defaults.
+                        kbm_binds_seen = true;
+                        settings.kbm.binds.clear();
+                    }
+                    apply_kbm(&mut settings.kbm, key, value)
                 }
                 Section::None => false,
             };
@@ -228,6 +297,38 @@ pub fn buttons_from_str(s: &str) -> Option<Buttons> {
         out |= Buttons::from_name(part.trim())?;
     }
     Some(out)
+}
+
+fn apply_kbm(k: &mut KbmProfile, key: &str, value: &str) -> bool {
+    if let Some(name) = key.strip_prefix("bind.") {
+        return match (key_from_name(name), BindTarget::parse(value)) {
+            (Some(code), Some(t)) => {
+                k.binds.push((code, t));
+                true
+            }
+            (Some(_), None) if value == "none" => true,
+            _ => false,
+        };
+    }
+    match key {
+        "enabled" => parse_bool(value).map(|v| k.enabled = v).is_some(),
+        "toggle" => key_from_name(value).map(|c| k.toggle_key = c).is_some(),
+        "mouse.stick" => {
+            k.mouse_stick = match value {
+                "left" => Some(StickTarget::Left),
+                "right" => Some(StickTarget::Right),
+                "none" => None,
+                _ => return false,
+            };
+            true
+        }
+        "mouse.sensitivity" => parse_f32(value, 0.05, 20.0).map(|v| k.mouse_sensitivity = v).is_some(),
+        "mouse.curve" => parse_f32(value, 0.2, 4.0).map(|v| k.mouse_curve = v).is_some(),
+        "mouse.anti_deadzone" => parse_f32(value, 0.0, 0.9).map(|v| k.mouse_anti_deadzone = v).is_some(),
+        "mouse.smoothing_ms" => parse_f32(value, 0.0, 100.0).map(|v| k.mouse_smoothing_ms = v).is_some(),
+        "walk_scale" => parse_f32(value, 0.05, 1.0).map(|v| k.walk_scale = v).is_some(),
+        _ => false,
+    }
 }
 
 fn apply_general(g: &mut General, key: &str, value: &str) -> bool {
@@ -329,6 +430,10 @@ mod tests {
         p.gyro_stick = Some(GyroStick { target: StickTarget::Right, sensitivity: 0.02, hold: Buttons::L2 });
         s.profiles.push(p);
         s.devices.push(DeviceRule { matcher: "054c:0ce6".into(), profile: "FPS".into(), enabled: true });
+        s.kbm.enabled = true;
+        s.kbm.mouse_sensitivity = 2.5;
+        s.kbm.binds.truncate(3);
+        s.ensure_kbm_profile();
         let text = s.to_ini();
         let (back, warnings) = Settings::from_ini(&text);
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -337,6 +442,7 @@ mod tests {
         assert_eq!(prof.name, "FPS");
         assert!(enabled);
         assert_eq!(back.profile_for(0x045E, 0x0B12, "x").0.name, "Default");
+        assert_eq!(back.profile_for(0, 0, KBM_DEVICE_ID).0.left.deadzone, 0.0);
     }
 
     #[test]

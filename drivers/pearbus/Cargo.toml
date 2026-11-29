@@ -1,0 +1,38 @@
+[package]
+name = "pearbus"
+description = "PearBus — generic virtual USB bus driver for PearController (KMDF, Rust)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[package.metadata.wdk.driver-model]
+driver-type = "KMDF"
+kmdf-version-major = 1
+target-kmdf-version-minor = 33
+
+[lib]
+crate-type = ["cdylib"]
+# The driver is only meaningful as a kernel binary.
+test = false
+
+[build-dependencies]
+wdk-build = "0.6"
+
+[dependencies]
+pearbus-proto = { path = "../../crates/pearbus-proto" }
+wdk = "0.5"
+wdk-alloc = "0.4"
+wdk-panic = "0.5"
+wdk-sys = "0.5"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+opt-level = 3
+
+# A workspace of its own: building needs the WDK (see README "Building PearBus").
+[workspace]

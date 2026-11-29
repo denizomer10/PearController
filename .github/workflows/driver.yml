@@ -1,0 +1,73 @@
+name: PearBus driver
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["drivers/**", "crates/pearbus-proto/**", ".github/workflows/driver.yml"]
+  pull_request:
+    paths: ["drivers/**", "crates/pearbus-proto/**", ".github/workflows/driver.yml"]
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  build:
+    name: Build and package (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch windows-drivers-rs CI actions
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/windows-drivers-rs
+          ref: main
+          path: _wdr
+          sparse-checkout: .github/actions
+          sparse-checkout-cone-mode: false
+
+      - name: Use them in this workspace
+        shell: pwsh
+        run: Copy-Item -Recurse -Force _wdr/.github/actions .github/
+
+      - name: Install winget
+        uses: ./.github/actions/install-winget
+
+      - name: Install LLVM (bindgen)
+        uses: ./.github/actions/install-llvm
+        with:
+          version: 17.0.6
+
+      - name: Install WDK
+        uses: ./.github/actions/install-wdk
+        with:
+          version: 10.0.26100
+          source: nuget
+          host: amd64
+          target: amd64
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install cargo-wdk
+        run: cargo install cargo-wdk --locked
+
+      - name: Build, stamp INF, catalog and test-sign
+        working-directory: drivers/pearbus
+        run: cargo wdk build --profile release --target-arch amd64
+
+      - name: Collect the driver package
+        shell: pwsh
+        run: |
+          $pkg = Get-ChildItem -Directory -Recurse drivers/pearbus/target -Filter "pearbus*package" | Select-Object -First 1
+          if (-not $pkg) { throw "driver package not found" }
+          New-Item -ItemType Directory -Force dist/driver | Out-Null
+          Copy-Item "$($pkg.FullName)/pearbus.sys","$($pkg.FullName)/pearbus.inf","$($pkg.FullName)/pearbus.cat" dist/driver/
+          $cert = Get-ChildItem Cert:\CurrentUser\WDRTestCertStore -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($cert) { Export-Certificate -Cert $cert -FilePath dist/driver/pearbus-test.cer | Out-Null }
+          Get-ChildItem dist/driver
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pearbus-driver
+          path: dist/driver

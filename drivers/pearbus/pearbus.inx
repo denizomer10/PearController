@@ -1,0 +1,57 @@
+;
+; PearBus — virtual USB bus for PearController
+; https://github.com/denizomer10/PearController
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderString%
+CatalogFile = pearbus.cat
+PnpLockDown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskId1%,,,""
+
+[SourceDisksFiles]
+pearbus.sys = 1,,
+
+[Manufacturer]
+%StdMfg% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = PearBus_Device, Root\PearBus
+
+[PearBus_Device.NT]
+CopyFiles = PearBus_Files
+
+[PearBus_Files]
+pearbus.sys
+
+[PearBus_Device.NT.Services]
+AddService = PearBus, %SPSVCINST_ASSOCSERVICE%, PearBus_Service
+
+[PearBus_Service]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\pearbus.sys
+
+[PearBus_Device.NT.Wdf]
+KmdfService = PearBus, PearBus_WdfSection
+
+[PearBus_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+ProviderString         = "PearController"
+StdMfg                 = "PearController"
+DiskId1                = "PearBus Installation Disk"
+DeviceDesc             = "PearBus Virtual Controller Bus"
+ServiceDesc            = "PearBus Virtual Controller Bus"

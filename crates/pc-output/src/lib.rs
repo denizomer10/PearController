@@ -1,16 +1,26 @@
 //! # pc-output
 //!
-//! Virtual controllers presented to the operating system (phases C–D):
+//! Virtual controllers presented to the operating system:
 //!
-//! * **Linux** — `uinput` for Xbox identities (evdev), `uhid` for DualSense,
-//!   DualShock 4 and Switch Pro with their real HID descriptors
-//!   (`pc_protocols::descriptors`); no driver needed, one udev rule.
-//! * **Windows** — the PearBus driver (Rust, KMDF + UdeCx) attaches virtual
-//!   USB devices: XUSB (Xbox 360, XInput), GIP (Xbox One), HID (DualSense,
-//!   DualShock 4, Switch Pro). This crate is its user-mode client.
+//! * **Linux** ([`linux`]) — `uinput` for Xbox identities (evdev), `uhid` for
+//!   DualSense, DualShock 4 and Switch Pro with their real HID descriptors;
+//!   no driver needed, one udev rule.
+//! * **Windows** — the PearBus driver (Rust, KMDF virtual USB bus) attaches
+//!   virtual USB devices: XUSB (Xbox 360 and Xbox One identities, XInput),
+//!   HID (DualSense, DualShock 4, Switch Pro). [`usb`] defines them; this
+//!   crate is the driver's user-mode client and installer.
 //! * **macOS** — a DriverKit HID extension (requires Apple entitlements);
 //!   until then, PearRuntime-hosted games receive pads in-process.
 
+#[cfg(target_os = "windows")]
+pub mod install;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "windows")]
+pub mod pearbus;
+pub mod usb;
+
+use pc_core::io::VirtualPad;
 use pc_core::OutputKind;
 
 /// Emulation targets this platform can provide once its backend is installed.
@@ -39,5 +49,40 @@ pub fn requirement() -> &'static str {
         "PearController DriverKit extension (approved once in System Settings › Privacy & Security)"
     } else {
         "unsupported platform"
+    }
+}
+
+/// Whether the platform backend is ready to create virtual pads.
+pub fn backend_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let rw = |p: &str| std::fs::OpenOptions::new().read(true).write(true).open(p).is_ok();
+        return rw("/dev/uinput") && rw("/dev/uhid");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return pearbus::available();
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Create a virtual controller of `kind`; `index` distinguishes several pads.
+pub fn create(kind: OutputKind, index: u8) -> std::io::Result<Box<dyn VirtualPad>> {
+    #[cfg(target_os = "linux")]
+    {
+        return linux::create(kind, index);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return pearbus::create(kind, index);
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (kind, index);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "system-wide virtual controllers need the PearController DriverKit extension on macOS",
+        ))
     }
 }

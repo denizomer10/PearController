@@ -12,6 +12,8 @@
 //! them and hand the result to a [`Sink`] immediately — no queues.
 
 pub mod decoder;
+pub mod feedback;
+pub mod kbm;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -21,13 +23,16 @@ pub mod macos;
 pub mod windows;
 
 pub use decoder::{Decoder, InitStep};
-pub use pc_core::io::{DeviceInfo, Transport};
+pub use feedback::FeedbackEncoder;
+pub use kbm::{kbm_permission, start_kbm, KbmSink};
+pub use pc_core::io::{DeviceInfo, FeedbackSink, Transport};
 
 use pc_core::PadState;
 
 /// Receives device events. Called on backend threads; must be fast.
 pub trait Sink: Send + Sync + 'static {
-    fn connected(&self, info: &DeviceInfo);
+    /// A device appeared; `feedback` writes rumble/LEDs back to it when supported.
+    fn connected(&self, info: &DeviceInfo, feedback: Option<Box<dyn FeedbackSink>>);
     fn disconnected(&self, id: &str);
     /// A new state for device `id` (timestamped with [`pc_core::time::now_us`]).
     fn state(&self, id: &str, state: &PadState);
@@ -37,6 +42,43 @@ pub trait Sink: Send + Sync + 'static {
 pub trait Backend: Send {
     /// Names of the OS APIs in use.
     fn apis(&self) -> &'static [&'static str];
+}
+
+static HIDE_PHYSICAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Hide physical controllers from other applications while PearController
+/// reads them (Linux: exclusive `EVIOCGRAB` of their evdev nodes), so games
+/// see only the virtual controller.
+pub fn set_hide_physical(on: bool) {
+    HIDE_PHYSICAL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn hide_physical() -> bool {
+    HIDE_PHYSICAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static HIGH_PRIORITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Run input threads at elevated priority (macOS user-interactive QoS,
+/// Linux nice -10 when permitted, Windows time-critical).
+pub fn set_high_priority(on: bool) {
+    HIGH_PRIORITY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn high_priority() -> bool {
+    HIGH_PRIORITY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Raise the calling input thread's priority if enabled; failures are ignored.
+#[cfg(target_os = "linux")]
+pub(crate) fn boost_current_thread() {
+    extern "C" {
+        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+    }
+    if high_priority() {
+        // On Linux PRIO_PROCESS with who = 0 applies to the calling thread.
+        unsafe { setpriority(0, 0, -10) };
+    }
 }
 
 /// Input APIs used on this platform.

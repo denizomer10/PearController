@@ -30,6 +30,8 @@ pub enum DeviceKind {
     Switch2JoyConRight,
     Switch2JoyConPair,
     Switch2GameCube,
+    /// Keyboard and mouse captured by PearController.
+    KeyboardMouse,
     Generic,
 }
 
@@ -41,7 +43,7 @@ impl DeviceKind {
             DualShock4 | DualSense | DualSenseEdge => Family::PlayStation,
             SwitchPro | JoyConLeft | JoyConRight | JoyConPair | Switch2Pro | Switch2JoyConLeft | Switch2JoyConRight
             | Switch2JoyConPair | Switch2GameCube => Family::Nintendo,
-            Generic => Family::Generic,
+            KeyboardMouse | Generic => Family::Generic,
         }
     }
 
@@ -64,6 +66,7 @@ impl DeviceKind {
             Switch2JoyConRight => "Joy-Con 2 (R)",
             Switch2JoyConPair => "Joy-Con 2 (L+R)",
             Switch2GameCube => "Switch 2 GameCube Controller",
+            KeyboardMouse => "Keyboard & Mouse",
             Generic => "Generic Gamepad",
         }
     }

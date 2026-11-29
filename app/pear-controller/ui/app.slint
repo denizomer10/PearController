@@ -1,0 +1,665 @@
+import { Button, ComboBox, Slider, Switch, CheckBox, ScrollView, TabWidget, AboutSlint, Palette } from "std-widgets.slint";
+
+export struct DeviceRow {
+    id: string,
+    name: string,
+    kind: string,
+    transport: string,
+    battery: int,
+    rate: int,
+    p50: int,
+    p99: int,
+    status: string,
+    error: string,
+    emulating: bool,
+    paired: bool,
+    // Live input (normalised -1..1 sticks with +y up, 0..1 triggers).
+    lx: float,
+    ly: float,
+    rx: float,
+    ry: float,
+    lt: float,
+    rt: float,
+    pressed: [bool],
+    has-gyro: bool,
+    // Profile.
+    output-index: int,
+    labels-layout: bool,
+    left-dz: float,
+    right-dz: float,
+    trigger-dz: float,
+    gyro: bool,
+    rumble-scale: float,
+}
+
+export struct KbmBind {
+    key: string,
+    target: int,
+}
+
+component Card inherits Rectangle {
+    background: Palette.alternate-background;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Palette.border;
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Palette.accent-background;
+    height: 22px;
+    border-radius: 11px;
+    background: tint.with-alpha(0.18);
+    min-width: label.preferred-width + 16px;
+    label := Text {
+        text: root.text;
+        color: root.tint;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Stick inherits Rectangle {
+    in property <float> sx;
+    in property <float> sy;
+    in property <string> label;
+    width: 96px;
+    height: 96px;
+    border-radius: self.width / 2;
+    border-width: 2px;
+    border-color: Palette.border;
+    background: Palette.background;
+    Rectangle {
+        width: 1px;
+        height: parent.height * 0.8;
+        background: Palette.border;
+    }
+    Rectangle {
+        width: parent.width * 0.8;
+        height: 1px;
+        background: Palette.border;
+    }
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: Palette.accent-background;
+        x: parent.width / 2 + root.sx * (parent.width / 2 - 12px) - self.width / 2;
+        y: parent.height / 2 - root.sy * (parent.height / 2 - 12px) - self.height / 2;
+    }
+    Text {
+        y: parent.height + 4px;
+        text: root.label;
+        font-size: 11px;
+        color: Palette.foreground.with-alpha(0.7);
+    }
+}
+
+component TriggerBar inherits Rectangle {
+    in property <float> value;
+    in property <string> label;
+    width: 22px;
+    height: 96px;
+    border-radius: 6px;
+    background: Palette.background;
+    border-width: 1px;
+    border-color: Palette.border;
+    Rectangle {
+        y: parent.height - self.height;
+        height: parent.height * root.value;
+        border-radius: 6px;
+        background: Palette.accent-background;
+    }
+    Text {
+        y: parent.height + 4px;
+        text: root.label;
+        font-size: 11px;
+        color: Palette.foreground.with-alpha(0.7);
+    }
+}
+
+component ButtonPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    height: 26px;
+    min-width: t.preferred-width + 18px;
+    border-radius: 13px;
+    background: on ? Palette.accent-background : Palette.background;
+    border-width: 1px;
+    border-color: on ? Palette.accent-background : Palette.border;
+    animate background { duration: 60ms; }
+    t := Text {
+        text: root.text;
+        font-size: 12px;
+        color: root.on ? Palette.accent-foreground : Palette.foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component DeviceCard inherits Rectangle {
+    in property <DeviceRow> dev;
+    in property <bool> selected;
+    callback clicked();
+    height: 74px;
+    border-radius: 10px;
+    background: selected ? Palette.accent-background.with-alpha(0.14) : (ta.has-hover ? Palette.alternate-background : transparent);
+    border-width: selected ? 1px : 0px;
+    border-color: Palette.accent-background;
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        Text {
+            text: dev.name;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: dev.kind + " · " + dev.transport + (dev.battery >= 0 ? " · " + dev.battery + "%" : "");
+            font-size: 11px;
+            color: Palette.foreground.with-alpha(0.65);
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Chip {
+                text: dev.status;
+                tint: dev.error != "" ? #e5534b : (dev.emulating ? #3fb950 : #8b949e);
+            }
+            Chip {
+                text: dev.rate + " Hz";
+                tint: #8b949e;
+            }
+        }
+    }
+}
+
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 12px;
+    Text {
+        text: root.label;
+        vertical-alignment: center;
+        min-width: 150px;
+    }
+    @children
+}
+
+export component AppWindow inherits Window {
+    title: "PearController";
+    preferred-width: 1020px;
+    preferred-height: 640px;
+    min-width: 820px;
+    min-height: 520px;
+    background: Palette.background;
+    icon: @image-url("pear.svg");
+
+    in property <string> version;
+    in property <string> platform;
+    in-out property <[DeviceRow]> devices;
+    in-out property <int> selected: 0;
+    in-out property <int> tab: 0;
+    in-out property <bool> emulation: true;
+    in property <bool> backend-ready;
+    in property <string> backend-status;
+    in property <bool> can-install;
+    in property <[string]> outputs;
+    in property <[string]> button-names;
+    in-out property <bool> start-minimized;
+    in-out property <bool> hide-physical;
+    in-out property <bool> high-priority;
+    in property <string> settings-path;
+
+    callback set-emulation(bool);
+    callback install-backend();
+    callback set-output(string, int);
+    callback set-labels(string, bool);
+    callback set-deadzone(string, int, float);
+    callback set-gyro(string, bool);
+    callback set-rumble-scale(string, float);
+    callback test-rumble(string);
+    callback set-general(bool, bool, bool);
+
+    // Keyboard & mouse controller.
+    in-out property <bool> kbm-enabled;
+    in property <bool> kbm-capturing;
+    in property <string> kbm-status;
+    in property <string> kbm-toggle-key: "F8";
+    in property <float> kbm-sensitivity: 1;
+    in property <float> kbm-anti-deadzone: 0.18;
+    in property <float> kbm-smoothing: 10;
+    in property <float> kbm-curve: 1;
+    in property <int> kbm-mouse-stick: 0;
+    in property <[KbmBind]> kbm-binds;
+    in property <[string]> kbm-targets;
+    callback kbm-set-enabled(bool);
+    callback kbm-set-capturing(bool);
+    callback kbm-set-mouse(int, float);
+    callback kbm-set-mouse-stick(int);
+    callback kbm-set-bind(int, int);
+    callback kbm-reset();
+
+    property <DeviceRow> cur: devices[selected];
+    property <bool> has-device: devices.length > 0;
+
+    VerticalLayout {
+        // Header
+        Rectangle {
+            height: 56px;
+            background: Palette.alternate-background;
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 18px;
+                spacing: 14px;
+                Image {
+                    source: @image-url("pear.svg");
+                    width: 28px;
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                }
+                Text {
+                    text: "PearController";
+                    font-size: 18px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Chip {
+                    y: (parent.height - self.height) / 2;
+                    text: root.backend-status;
+                    tint: root.backend-ready ? #3fb950 : #d29922;
+                }
+                if root.can-install && !root.backend-ready: Button {
+                    text: "Install";
+                    primary: true;
+                    clicked => { root.install-backend(); }
+                }
+                Switch {
+                    text: "Emulation";
+                    checked <=> root.emulation;
+                    toggled => { root.set-emulation(self.checked); }
+                }
+            }
+        }
+
+        TabWidget {
+            current-index <=> root.tab;
+            Tab {
+                title: "Controllers";
+                HorizontalLayout {
+                    padding: 14px;
+                    spacing: 14px;
+                    // Device list
+                    Card {
+                        width: 290px;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            Text {
+                                text: "Connected controllers";
+                                font-size: 12px;
+                                color: Palette.foreground.with-alpha(0.6);
+                            }
+                            if !root.has-device: Text {
+                                text: "No controller connected.\nConnect one over USB or Bluetooth.";
+                                wrap: word-wrap;
+                                color: Palette.foreground.with-alpha(0.6);
+                            }
+                            ScrollView {
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    for d[i] in root.devices: DeviceCard {
+                                        dev: d;
+                                        selected: i == root.selected;
+                                        clicked => { root.selected = i; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Details
+                    if !root.has-device: Card {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 10px;
+                            Image {
+                                source: @image-url("pear.svg");
+                                height: 72px;
+                                image-fit: contain;
+                                opacity: 0.5;
+                            }
+                            Text {
+                                text: "Connect a controller to configure how games see it.";
+                                horizontal-alignment: center;
+                                color: Palette.foreground.with-alpha(0.6);
+                            }
+                            Text {
+                                text: "DualSense · DualShock 4 · Xbox · Switch Pro · Joy-Con · Switch 2";
+                                horizontal-alignment: center;
+                                font-size: 11px;
+                                color: Palette.foreground.with-alpha(0.45);
+                            }
+                        }
+                    }
+                    if root.has-device: Card {
+                        horizontal-stretch: 1;
+                        ScrollView {
+                            // Recreated when the selection changes so widget values follow the device.
+                            VerticalLayout {
+                            for _sel in [root.selected]: VerticalLayout {
+                                padding: 18px;
+                                spacing: 16px;
+                                alignment: start;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        Text {
+                                            text: root.cur.name;
+                                            font-size: 17px;
+                                            font-weight: 700;
+                                        }
+                                        Text {
+                                            text: root.cur.kind + " · " + root.cur.transport + " · " + root.cur.rate + " Hz" + (root.cur.p50 > 0 ? " · latency p50 " + root.cur.p50 + " µs · p99 " + root.cur.p99 + " µs" : "");
+                                            font-size: 12px;
+                                            color: Palette.foreground.with-alpha(0.65);
+                                        }
+                                    }
+                                }
+                                if root.cur.error != "": Text {
+                                    text: root.cur.error;
+                                    color: #e5534b;
+                                    wrap: word-wrap;
+                                }
+                                // Live view
+                                HorizontalLayout {
+                                    spacing: 22px;
+                                    alignment: start;
+                                    padding-bottom: 18px;
+                                    TriggerBar { value: root.cur.lt; label: "LT"; }
+                                    Stick { sx: root.cur.lx; sy: root.cur.ly; label: "Left stick"; }
+                                    Stick { sx: root.cur.rx; sy: root.cur.ry; label: "Right stick"; }
+                                    TriggerBar { value: root.cur.rt; label: "RT"; }
+                                }
+                                // Buttons: fixed grid, 8 per row.
+                                Rectangle {
+                                    height: 3 * 34px;
+                                    for name[j] in root.button-names: ButtonPill {
+                                        x: Math.mod(j, 8) * 76px;
+                                        y: Math.floor(j / 8) * 34px;
+                                        width: 70px;
+                                        text: name;
+                                        on: root.cur.pressed[j];
+                                    }
+                                }
+                                Rectangle { height: 1px; background: Palette.border; }
+                                Text {
+                                    text: "Translation";
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                }
+                                SettingRow {
+                                    label: "Appear to games as";
+                                    ComboBox {
+                                        width: 240px;
+                                        model: root.outputs;
+                                        current-index: root.cur.output-index;
+                                        selected(v) => { root.set-output(root.cur.id, self.current-index); }
+                                    }
+                                }
+                                SettingRow {
+                                    label: "Nintendo buttons";
+                                    ComboBox {
+                                        width: 240px;
+                                        model: ["Keep positions", "Keep labels (A = A)"];
+                                        current-index: root.cur.labels-layout ? 1 : 0;
+                                        selected(v) => { root.set-labels(root.cur.id, self.current-index == 1); }
+                                    }
+                                }
+                                SettingRow {
+                                    label: "Left stick dead zone";
+                                    Slider {
+                                        minimum: 0;
+                                        maximum: 0.45;
+                                        value: root.cur.left-dz;
+                                        changed(v) => { root.set-deadzone(root.cur.id, 0, v); }
+                                    }
+                                    Text { text: Math.round(root.cur.left-dz * 100) + "%"; vertical-alignment: center; min-width: 40px; }
+                                }
+                                SettingRow {
+                                    label: "Right stick dead zone";
+                                    Slider {
+                                        minimum: 0;
+                                        maximum: 0.45;
+                                        value: root.cur.right-dz;
+                                        changed(v) => { root.set-deadzone(root.cur.id, 1, v); }
+                                    }
+                                    Text { text: Math.round(root.cur.right-dz * 100) + "%"; vertical-alignment: center; min-width: 40px; }
+                                }
+                                SettingRow {
+                                    label: "Trigger dead zone";
+                                    Slider {
+                                        minimum: 0;
+                                        maximum: 0.35;
+                                        value: root.cur.trigger-dz;
+                                        changed(v) => { root.set-deadzone(root.cur.id, 2, v); }
+                                    }
+                                    Text { text: Math.round(root.cur.trigger-dz * 100) + "%"; vertical-alignment: center; min-width: 40px; }
+                                }
+                                if root.cur.has-gyro: SettingRow {
+                                    label: "Gyro aiming";
+                                    CheckBox {
+                                        text: "Motion moves the right stick";
+                                        checked: root.cur.gyro;
+                                        toggled => { root.set-gyro(root.cur.id, self.checked); }
+                                    }
+                                }
+                                SettingRow {
+                                    label: "Rumble strength";
+                                    Slider {
+                                        minimum: 0;
+                                        maximum: 2;
+                                        value: root.cur.rumble-scale;
+                                        changed(v) => { root.set-rumble-scale(root.cur.id, v); }
+                                    }
+                                    Button {
+                                        text: "Test";
+                                        clicked => { root.test-rumble(root.cur.id); }
+                                    }
+                                }
+                            }
+                            }
+                        }
+                    }
+                }
+            }
+            Tab {
+                title: "Keyboard & Mouse";
+                ScrollView {
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: 14px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text {
+                                    text: "Play gamepad-only games with keyboard and mouse";
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "Keys and the mouse drive a virtual controller (see the Controllers tab to pick Xbox One, Xbox 360, DualSense…). Press " + root.kbm-toggle-key + " to start or stop capturing; while capturing, keyboard and mouse reach only the virtual controller.";
+                                    wrap: word-wrap;
+                                    font-size: 12px;
+                                    color: Palette.foreground.with-alpha(0.65);
+                                }
+                            }
+                            Switch {
+                                text: "Enabled";
+                                checked <=> root.kbm-enabled;
+                                toggled => { root.kbm-set-enabled(self.checked); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Chip {
+                                text: !root.kbm-enabled ? "Off" : (root.kbm-capturing ? "Capturing — press " + root.kbm-toggle-key + " to release" : "Idle — press " + root.kbm-toggle-key + " to capture");
+                                tint: root.kbm-capturing ? #3fb950 : #8b949e;
+                            }
+                            if root.kbm-enabled && !root.kbm-capturing: Button {
+                                text: "Capture now";
+                                clicked => { root.kbm-set-capturing(true); }
+                            }
+                        }
+                        if root.kbm-status != "": Text {
+                            text: root.kbm-status;
+                            color: #d29922;
+                            wrap: word-wrap;
+                        }
+                        Rectangle { height: 1px; background: Palette.border; }
+                        Text { text: "Mouse"; font-size: 14px; font-weight: 600; }
+                        SettingRow {
+                            label: "Mouse moves";
+                            ComboBox {
+                                width: 240px;
+                                model: ["Right stick (camera)", "Left stick", "Nothing"];
+                                current-index: root.kbm-mouse-stick;
+                                selected(v) => { root.kbm-set-mouse-stick(self.current-index); }
+                            }
+                        }
+                        SettingRow {
+                            label: "Sensitivity";
+                            Slider {
+                                minimum: 0.1;
+                                maximum: 5;
+                                value: root.kbm-sensitivity;
+                                changed(v) => { root.kbm-set-mouse(0, v); }
+                            }
+                            Text { text: Math.round(root.kbm-sensitivity * 100) / 100 + "×"; vertical-alignment: center; min-width: 48px; }
+                        }
+                        SettingRow {
+                            label: "Anti-dead zone";
+                            Slider {
+                                minimum: 0;
+                                maximum: 0.5;
+                                value: root.kbm-anti-deadzone;
+                                changed(v) => { root.kbm-set-mouse(1, v); }
+                            }
+                            Text { text: Math.round(root.kbm-anti-deadzone * 100) + "%"; vertical-alignment: center; min-width: 48px; }
+                        }
+                        SettingRow {
+                            label: "Smoothing";
+                            Slider {
+                                minimum: 0;
+                                maximum: 40;
+                                value: root.kbm-smoothing;
+                                changed(v) => { root.kbm-set-mouse(2, v); }
+                            }
+                            Text { text: Math.round(root.kbm-smoothing) + " ms"; vertical-alignment: center; min-width: 48px; }
+                        }
+                        SettingRow {
+                            label: "Response curve";
+                            Slider {
+                                minimum: 0.5;
+                                maximum: 2;
+                                value: root.kbm-curve;
+                                changed(v) => { root.kbm-set-mouse(3, v); }
+                            }
+                            Text { text: Math.round(root.kbm-curve * 100) / 100; vertical-alignment: center; min-width: 48px; }
+                        }
+                        Rectangle { height: 1px; background: Palette.border; }
+                        HorizontalLayout {
+                            Text { text: "Bindings"; font-size: 14px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                            Button {
+                                text: "Reset to defaults";
+                                clicked => { root.kbm-reset(); }
+                            }
+                        }
+                        for b[i] in root.kbm-binds: HorizontalLayout {
+                            spacing: 12px;
+                            Rectangle {
+                                width: 150px;
+                                height: 30px;
+                                border-radius: 6px;
+                                background: Palette.alternate-background;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                Text { text: b.key; font-weight: 600; }
+                            }
+                            Text { text: "→"; vertical-alignment: center; }
+                            ComboBox {
+                                width: 240px;
+                                model: root.kbm-targets;
+                                current-index: b.target;
+                                selected(v) => { root.kbm-set-bind(i, self.current-index); }
+                            }
+                        }
+                    }
+                }
+            }
+            Tab {
+                title: "Settings";
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 14px;
+                    alignment: start;
+                    CheckBox {
+                        text: "Start minimized";
+                        checked <=> root.start-minimized;
+                        toggled => { root.set-general(root.start-minimized, root.hide-physical, root.high-priority); }
+                    }
+                    CheckBox {
+                        text: "Hide physical controllers from games while emulating";
+                        checked <=> root.hide-physical;
+                        toggled => { root.set-general(root.start-minimized, root.hide-physical, root.high-priority); }
+                    }
+                    CheckBox {
+                        text: "High-priority input threads (lowest latency)";
+                        checked <=> root.high-priority;
+                        toggled => { root.set-general(root.start-minimized, root.hide-physical, root.high-priority); }
+                    }
+                    Text {
+                        text: "Settings file: " + root.settings-path;
+                        font-size: 11px;
+                        color: Palette.foreground.with-alpha(0.6);
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            Tab {
+                title: "About";
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+                    alignment: start;
+                    Text {
+                        text: "PearController " + root.version;
+                        font-size: 17px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Low-latency gamepad translation for Windows, macOS and Linux. Running on " + root.platform + ".";
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "MIT License · github.com/denizomer10/PearController";
+                        font-size: 12px;
+                        color: Palette.foreground.with-alpha(0.65);
+                    }
+                    AboutSlint { }
+                }
+            }
+        }
+    }
+}

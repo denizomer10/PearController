@@ -10,3 +10,5 @@ authors.workspace = true
 
 [dependencies]
 pc-core = { path = "../pc-core" }
+pc-protocols = { path = "../pc-protocols" }
+pearbus-proto = { path = "../pearbus-proto" }

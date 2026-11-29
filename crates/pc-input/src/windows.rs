@@ -12,8 +12,9 @@
 #![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
 
 use crate::decoder::{Decoder, InitStep};
+use crate::feedback::FeedbackEncoder;
 use crate::{Backend, Sink};
-use pc_core::io::{DeviceInfo, Transport};
+use pc_core::io::{DeviceInfo, Feedback, FeedbackSink, Transport};
 use pc_core::{DeviceKind, PadState};
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -294,6 +295,48 @@ impl HidHandle {
     }
 }
 
+/// Writes output reports to a HID device.
+struct HidFeedback {
+    handle: HidHandle,
+    encoder: FeedbackEncoder,
+}
+
+// The handle is only used from the thread that owns this sink.
+unsafe impl Send for HidFeedback {}
+
+impl FeedbackSink for HidFeedback {
+    fn send(&mut self, fb: Feedback) -> std::io::Result<()> {
+        match self.encoder.encode(fb) {
+            Some(r) if !self.handle.write(&r) => Err(std::io::Error::other("HID write failed")),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[repr(C)]
+struct XINPUT_VIBRATION {
+    wLeftMotorSpeed: u16,
+    wRightMotorSpeed: u16,
+}
+
+type XInputSetStateFn = unsafe extern "system" fn(u32, *mut XINPUT_VIBRATION) -> u32;
+
+/// Rumble through XInput.
+struct XInputFeedback {
+    slot: u32,
+    set_state: XInputSetStateFn,
+}
+
+impl FeedbackSink for XInputFeedback {
+    fn send(&mut self, fb: Feedback) -> std::io::Result<()> {
+        if let Feedback::Rumble { strong, weak } = fb {
+            let mut v = XINPUT_VIBRATION { wLeftMotorSpeed: strong as u16 * 257, wRightMotorSpeed: weak as u16 * 257 };
+            unsafe { (self.set_state)(self.slot, &mut v) };
+        }
+        Ok(())
+    }
+}
+
 fn open_hid(path: &str) -> Option<(HidHandle, u16, u16, String, usize)> {
     unsafe {
         let w = wide(path);
@@ -350,7 +393,9 @@ fn run_hid(
     } else {
         Transport::Usb
     };
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    if crate::high_priority() {
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    }
     let mut decoder = Decoder::new(kind, transport);
     for step in decoder.init_steps() {
         match step {
@@ -366,7 +411,11 @@ fn run_hid(
     }
     let id = format!("hid:{}", path);
     let name = if name.is_empty() { kind.display_name().into() } else { name };
-    shared.sink.connected(&DeviceInfo { id: id.clone(), name, kind, transport, vendor_id: vid, product_id: pid });
+    // A second handle for writes keeps the reader's overlapped I/O separate.
+    let fb = open_hid(&path).map(|(h, ..)| {
+        Box::new(HidFeedback { handle: h, encoder: FeedbackEncoder::new(kind, transport) }) as Box<dyn FeedbackSink>
+    });
+    shared.sink.connected(&DeviceInfo { id: id.clone(), name, kind, transport, vendor_id: vid, product_id: pid }, fb);
     let mut buf = vec![0u8; input_len];
     while shared.running.load(Ordering::Relaxed) {
         let Some(n) = handle.read(&mut buf) else { break };
@@ -403,7 +452,7 @@ type XInputGetCapsExFn = unsafe extern "system" fn(u32, u32, u32, *mut XINPUT_CA
 
 /// XInput polling loop for slots 0..4.
 fn run_xinput(shared: Arc<Shared>) {
-    let (get_state, caps_ex) = unsafe {
+    let (get_state, caps_ex, set_state) = unsafe {
         let mut module = LoadLibraryW(wide("xinput1_4.dll").as_ptr());
         if module == 0 {
             module = LoadLibraryW(wide("xinput1_3.dll").as_ptr());
@@ -420,12 +469,16 @@ fn run_xinput(shared: Arc<Shared>) {
             return;
         }
         let caps = GetProcAddress(module, 108usize as *const u8);
+        let set = GetProcAddress(module, c"XInputSetState".as_ptr().cast());
         (
             std::mem::transmute::<*const c_void, XInputGetStateFn>(f),
             (!caps.is_null()).then(|| std::mem::transmute::<*const c_void, XInputGetCapsExFn>(caps)),
+            (!set.is_null()).then(|| std::mem::transmute::<*const c_void, XInputSetStateFn>(set)),
         )
     };
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    if crate::high_priority() {
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    }
     let timer = unsafe {
         CreateWaitableTimerExW(
             std::ptr::null(),
@@ -472,14 +525,18 @@ fn run_xinput(shared: Arc<Shared>) {
                 let kind = pc_protocols::devices::classify(vid, pid)
                     .filter(|k| k.family() == pc_core::Family::Xbox)
                     .unwrap_or(DeviceKind::Xbox360);
-                shared.sink.connected(&DeviceInfo {
-                    id: id.clone(),
-                    name: format!("{} (XInput {})", kind.display_name(), slot + 1),
-                    kind,
-                    transport: Transport::Usb,
-                    vendor_id: vid,
-                    product_id: pid,
-                });
+                let fb = set_state.map(|f| Box::new(XInputFeedback { slot, set_state: f }) as Box<dyn FeedbackSink>);
+                shared.sink.connected(
+                    &DeviceInfo {
+                        id: id.clone(),
+                        name: format!("{} (XInput {})", kind.display_name(), slot + 1),
+                        kind,
+                        transport: Transport::Usb,
+                        vendor_id: vid,
+                        product_id: pid,
+                    },
+                    fb,
+                );
             }
             if st.dwPacketNumber != packet[i] {
                 packet[i] = st.dwPacketNumber;

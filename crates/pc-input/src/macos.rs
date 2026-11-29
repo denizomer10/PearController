@@ -5,8 +5,9 @@
 //! handed to the [`Sink`] without queuing.
 
 use crate::decoder::{Decoder, InitStep};
+use crate::feedback::FeedbackEncoder;
 use crate::{Backend, Sink};
-use pc_core::io::{DeviceInfo, Transport};
+use pc_core::io::{DeviceInfo, Feedback, FeedbackSink, Transport};
 use pc_core::DeviceKind;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -50,6 +51,7 @@ extern "C" {
     ) -> CFTypeRef;
     fn CFArrayCreate(alloc: CFTypeRef, values: *const CFTypeRef, n: CFIndex, cb: *const c_void) -> CFTypeRef;
     fn CFRelease(cf: CFTypeRef);
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFRunLoopGetCurrent() -> CFTypeRef;
     fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, return_after_source: bool) -> i32;
     fn CFRunLoopStop(rl: CFTypeRef);
@@ -139,6 +141,35 @@ fn matching(page: i32, usage: i32) -> Cf {
             &kCFTypeDictionaryValueCallBacks,
         )
     })
+}
+
+/// Writes feedback to a physical pad with output reports.
+struct MacFeedback {
+    device: IOHIDDeviceRef,
+    encoder: FeedbackEncoder,
+}
+
+// IOHIDDevice output calls are thread-safe; the device is retained.
+unsafe impl Send for MacFeedback {}
+
+impl FeedbackSink for MacFeedback {
+    fn send(&mut self, fb: Feedback) -> std::io::Result<()> {
+        let Some(r) = self.encoder.encode(fb) else { return Ok(()) };
+        let rc = unsafe {
+            IOHIDDeviceSetReport(self.device, REPORT_OUTPUT, r[0] as CFIndex, r.as_ptr(), r.len() as CFIndex)
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!("IOHIDDeviceSetReport failed: {rc:#x}")))
+        }
+    }
+}
+
+impl Drop for MacFeedback {
+    fn drop(&mut self) {
+        unsafe { CFRelease(self.device as CFTypeRef) };
+    }
 }
 
 /// Per-device state; its address is the input-report callback context.
@@ -240,7 +271,14 @@ extern "C" fn on_matched(ctx: *mut c_void, _r: IOReturn, _s: *mut c_void, device
             }
         }
     }
-    mgr.sink.connected(&DeviceInfo { id, name, kind, transport, vendor_id: vid, product_id: pid });
+    let feedback = MacFeedback {
+        device: unsafe { CFRetain(device as CFTypeRef) as IOHIDDeviceRef },
+        encoder: FeedbackEncoder::new(kind, transport),
+    };
+    mgr.sink.connected(
+        &DeviceInfo { id, name, kind, transport, vendor_id: vid, product_id: pid },
+        Some(Box::new(feedback)),
+    );
     mgr.devices.insert(key, dev);
 }
 
@@ -265,7 +303,9 @@ impl HidBackend {
         let (r, rl) = (Arc::clone(&running), Arc::clone(&run_loop));
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         let thread = std::thread::Builder::new().name("pc-input-iokit".into()).spawn(move || unsafe {
-            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+            if crate::high_priority() {
+                pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+            }
             let manager = IOHIDManagerCreate(kCFAllocatorDefault, 0);
             if manager.is_null() {
                 let _ = tx.send(Err("IOHIDManagerCreate failed".into()));

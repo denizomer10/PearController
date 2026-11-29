@@ -1,0 +1,11 @@
+[package]
+name = "pearbus-proto"
+description = "PearBus wire protocol and USB device model shared by the Windows driver and PearController"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]

@@ -1,0 +1,15 @@
+[package]
+name = "pc-engine"
+description = "PearController engine: connects input backends, mapping profiles, virtual controllers and feedback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+pc-core = { path = "../pc-core" }
+pc-protocols = { path = "../pc-protocols" }
+pc-input = { path = "../pc-input" }
+pc-output = { path = "../pc-output" }
