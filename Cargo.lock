@@ -19,7 +19,6 @@ name = "pc-output"
 version = "0.1.0"
 dependencies = [
  "pc-core",
- "pc-protocols",
 ]
 
 [[package]]
@@ -44,5 +43,4 @@ dependencies = [
  "pc-input",
  "pc-output",
  "pc-platform",
- "pc-protocols",
 ]

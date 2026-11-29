@@ -4,7 +4,7 @@
 //!
 //! * **Linux** — `uinput` for Xbox identities (evdev), `uhid` for DualSense,
 //!   DualShock 4 and Switch Pro with their real HID descriptors
-//!   ([`pc_protocols::descriptors`]); no driver needed, one udev rule.
+//!   (`pc_protocols::descriptors`); no driver needed, one udev rule.
 //! * **Windows** — the PearBus driver (Rust, KMDF + UdeCx) attaches virtual
 //!   USB devices: XUSB (Xbox 360, XInput), GIP (Xbox One), HID (DualSense,
 //!   DualShock 4, Switch Pro). This crate is its user-mode client.
