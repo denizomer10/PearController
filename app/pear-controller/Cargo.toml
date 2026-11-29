@@ -1,0 +1,20 @@
+[package]
+name = "pear-controller"
+description = "PearController — low-latency cross-platform gamepad translation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "PearController"
+path = "src/main.rs"
+
+[dependencies]
+pc-core = { path = "../../crates/pc-core" }
+pc-protocols = { path = "../../crates/pc-protocols" }
+pc-input = { path = "../../crates/pc-input" }
+pc-output = { path = "../../crates/pc-output" }
+pc-platform = { path = "../../crates/pc-platform" }

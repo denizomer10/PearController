@@ -1,0 +1,12 @@
+[package]
+name = "pc-platform"
+description = "PearController platform services: thread priority, hot-plug, tray, autostart"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+pc-core = { path = "../pc-core" }
