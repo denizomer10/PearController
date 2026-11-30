@@ -9,13 +9,18 @@
 //!   virtual USB devices: XUSB (Xbox 360 and Xbox One identities, XInput),
 //!   HID (DualSense, DualShock 4, Switch Pro). [`usb`] defines them; this
 //!   crate is the driver's user-mode client and installer.
-//! * **macOS** — a DriverKit HID extension (requires Apple entitlements);
-//!   until then, PearRuntime-hosted games receive pads in-process.
+//! * **macOS** — the PearHID DriverKit extension publishes virtual HID
+//!   controllers (Xbox Wireless over Bluetooth, DualSense, DualShock 4,
+//!   Switch Pro); [`macos`] is its client, [`macos_ext`] installs it.
 
 #[cfg(target_os = "windows")]
 pub mod install;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "macos")]
+pub mod macos_ext;
 #[cfg(target_os = "windows")]
 pub mod pearbus;
 pub mod usb;
@@ -46,7 +51,7 @@ pub fn requirement() -> &'static str {
     } else if cfg!(target_os = "windows") {
         "PearBus driver (installed by PearController on first run; needs one administrator prompt)"
     } else if cfg!(target_os = "macos") {
-        "PearController DriverKit extension (approved once in System Settings › Privacy & Security)"
+        "PearController driver extension (approved once in System Settings › General › Login Items & Extensions)"
     } else {
         "unsupported platform"
     }
@@ -63,6 +68,10 @@ pub fn backend_available() -> bool {
     {
         return pearbus::available();
     }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::available();
+    }
     #[allow(unreachable_code)]
     false
 }
@@ -76,6 +85,11 @@ pub fn create(kind: OutputKind, index: u8) -> std::io::Result<Box<dyn VirtualPad
     #[cfg(target_os = "windows")]
     {
         return pearbus::create(kind, index);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = index;
+        return macos::create(kind);
     }
     #[allow(unreachable_code)]
     {

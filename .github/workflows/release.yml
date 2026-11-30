@@ -59,6 +59,11 @@ jobs:
           mkdir -p "dist/$name"
           cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" "dist/$name/"
           if [ -d driver-package ]; then cp -r driver-package "dist/$name/driver"; fi
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            scripts/macos-app.sh
+            rm -f "dist/$name/${{ matrix.exe }}"
+            cp -R dist/PearController.app "dist/$name/"
+          fi
           cp README.md LICENSE "dist/$name/"
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then

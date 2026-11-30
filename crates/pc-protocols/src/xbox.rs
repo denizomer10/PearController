@@ -1,7 +1,7 @@
 //! Xbox 360 (XUSB), Xbox One/Series (GIP over USB) and Xbox Bluetooth HID.
 
 use pc_core::io::Feedback;
-use pc_core::pad::{axis_from_u16, hat_to_dpad, trigger_from, trigger_to, Buttons, PadState};
+use pc_core::pad::{axis_from_u16, axis_to_u16, dpad_to_hat, hat_to_dpad, trigger_from, trigger_to, Buttons, PadState};
 
 // ---------------------------------------------------------------------------
 // Xbox 360 — 20-byte XUSB input report.
@@ -265,10 +265,78 @@ pub fn bt_parse(data: &[u8]) -> Option<PadState> {
     Some(s)
 }
 
+/// Encode the Bluetooth HID input report `0x01` (inverse of [`bt_parse`];
+/// matches [`crate::descriptors::XBOX_BT`]).
+pub fn bt_encode(s: &PadState) -> [u8; 17] {
+    let mut r = [0u8; 17];
+    r[0] = 0x01;
+    let put = |r: &mut [u8; 17], o: usize, v: u16| r[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    put(&mut r, 1, axis_to_u16(s.lx));
+    put(&mut r, 3, axis_to_u16(s.ly.saturating_neg()));
+    put(&mut r, 5, axis_to_u16(s.rx));
+    put(&mut r, 7, axis_to_u16(s.ry.saturating_neg()));
+    put(&mut r, 9, trigger_to(s.lt, 1023) as u16);
+    put(&mut r, 11, trigger_to(s.rt, 1023) as u16);
+    let hat = dpad_to_hat(s.buttons);
+    r[13] = if hat < 8 { hat + 1 } else { 0 };
+    let b = |x: Buttons, bit: u8| if s.buttons.contains(x) { 1u8 << bit } else { 0 };
+    r[14] = b(Buttons::SOUTH, 0)
+        | b(Buttons::EAST, 1)
+        | b(Buttons::WEST, 3)
+        | b(Buttons::NORTH, 4)
+        | b(Buttons::L1, 6)
+        | b(Buttons::R1, 7);
+    r[15] = b(Buttons::SELECT, 2) | b(Buttons::START, 3) | b(Buttons::GUIDE, 4) | b(Buttons::L3, 5) | b(Buttons::R3, 6);
+    r[16] = b(Buttons::CAPTURE, 0);
+    r
+}
+
+/// Host → pad Bluetooth rumble report `0x03`
+/// (`03 enable lt% rt% strong% weak% duration delay repeat`).
+pub fn bt_parse_output(data: &[u8]) -> Vec<Feedback> {
+    let [0x03, enable, lt, rt, strong, weak, ..] = data else { return Vec::new() };
+    let from_pct = |p: u8| ((p.min(100) as u32 * 255 + 50) / 100) as u8;
+    let on = |bit: u8, v: u8| if enable & bit != 0 { from_pct(v) } else { 0 };
+    vec![
+        Feedback::Rumble { strong: on(0x02, *strong), weak: on(0x01, *weak) },
+        Feedback::TriggerRumble { left: on(0x08, *lt), right: on(0x04, *rt) },
+    ]
+}
+
 /// Bluetooth rumble output report (`0x03`) for a physical Xbox pad.
 pub fn bt_rumble(strong: u8, weak: u8, left_trigger: u8, right_trigger: u8) -> [u8; 9] {
     let pct = |v: u8| ((v as u32 * 100 + 127) / 255) as u8;
     [0x03, 0x0F, pct(left_trigger), pct(right_trigger), pct(strong), pct(weak), 0xFF, 0x00, 0x00]
+}
+
+#[cfg(test)]
+mod bt_tests {
+    use super::*;
+
+    #[test]
+    fn bt_encode_round_trips_through_bt_parse() {
+        let s = PadState {
+            buttons: Buttons::SOUTH
+                | Buttons::NORTH
+                | Buttons::DPAD_DOWN
+                | Buttons::DPAD_LEFT
+                | Buttons::GUIDE
+                | Buttons::CAPTURE,
+            lx: -20000,
+            ly: 12345,
+            rx: 32767,
+            ry: -32768,
+            lt: 65535,
+            rt: 0,
+            ..Default::default()
+        };
+        let back = bt_parse(&bt_encode(&s)).unwrap();
+        assert_eq!(back.buttons, s.buttons);
+        assert!((back.lx - s.lx).abs() <= 1 && (back.ly - s.ly).abs() <= 1);
+        assert_eq!((back.lt, back.rt), (65535, 0));
+        let fb = bt_parse_output(&bt_rumble(255, 128, 0, 0));
+        assert_eq!(fb[0], Feedback::Rumble { strong: 255, weak: 128 });
+    }
 }
 
 #[cfg(test)]

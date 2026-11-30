@@ -56,7 +56,7 @@ Every readable controller can be emulated as any target in the right-hand column
 |---|---|---|
 | **Linux** | `hidraw`, `evdev`; keyboard & mouse via `evdev` | `uinput` / `uhid` — all identities, no driver; one udev rule installed from the app |
 | **Windows 10/11 (x64)** | HID, XInput; keyboard & mouse via low-level hooks | **PearBus** virtual USB bus (Rust, KMDF): XInput Xbox 360/One, HID DualSense/DS4/Switch Pro; installed from the app |
-| **macOS 13+** | IOKit HID; keyboard & mouse via `CGEventTap` | DriverKit extension (planned, needs Apple entitlements); PearRuntime-hosted games are supported in-process |
+| **macOS 13+** | IOKit HID; keyboard & mouse via `CGEventTap` | **PearHID** DriverKit extension: Xbox Wireless (Bluetooth HID), DualSense, DS4, Switch Pro — built; loading needs Apple-granted entitlements ([details](drivers/pearhid-macos/README.md)) |
 
 **Windows note:** kernel drivers need a Microsoft signature to load with Secure Boot on.
 Until PearBus is signed, the alpha driver is test-signed and loads only in test-signing
@@ -91,6 +91,7 @@ crates/pc-output      Virtual controllers: uinput/uhid, PearBus client & install
 crates/pc-platform    Settings location, App Nap opt-out
 crates/pearbus-proto  PearBus protocol and USB device model (no_std, shared with the driver)
 drivers/pearbus       PearBus virtual USB bus driver (KMDF, Rust)
+drivers/pearhid-macos PearHID virtual HID driver extension (DriverKit, the only C++ component)
 ```
 
 PearBus is deliberately generic: PearController hands it a complete USB identity
@@ -145,7 +146,8 @@ archives ship it in a `driver` folder next to `PearController.exe`.
 | D | PearBus Windows driver (Rust, KMDF) and automatic installer | ✅ alpha (test-signed) |
 | E | Slint interface, profiles, live view, keyboard & mouse controller | ✅ done |
 | F | Hardware testing, optimisation, benchmarks, tray | ⏳ next |
-| G | macOS DriverKit extension, driver signing (Microsoft attestation), installers | planned |
+| G | macOS DriverKit extension | ✅ built — awaiting Apple entitlements |
+| H | Driver signing (Microsoft attestation, Apple Developer ID), installers | planned |
 
 ## Acknowledgements
 

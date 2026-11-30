@@ -36,6 +36,12 @@ fn main() {
             }
             std::process::exit(pc_output::install::exit_code(&r));
         }
+        #[cfg(target_os = "macos")]
+        Some("--install-driver") => {
+            let r = pc_output::macos_ext::activate();
+            println!("driver extension: {r:?}");
+            std::process::exit(if r == pc_output::macos_ext::Activation::Activated { 0 } else { 1 });
+        }
         #[cfg(windows)]
         Some("--uninstall-driver") => {
             let r = pc_output::install::uninstall_elevated();

@@ -1,5 +1,7 @@
 /target
 /drivers/pearbus/target
+/drivers/pearhid-macos/build
+/dist
 **/*.rs.bk
 .DS_Store
 *.pdb

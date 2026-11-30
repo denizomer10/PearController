@@ -390,7 +390,7 @@ pub fn run(demo: bool) -> Result<(), slint::PlatformError> {
     }
     ui.set_backend_ready(ready);
     ui.set_backend_status(status.into());
-    ui.set_can_install(cfg!(any(target_os = "linux", target_os = "windows")));
+    ui.set_can_install(cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")));
     ui.set_start_minimized(settings.general.start_minimized);
     ui.set_hide_physical(settings.general.hide_physical);
     ui.set_high_priority(settings.general.high_priority);
@@ -486,6 +486,7 @@ pub fn run(demo: bool) -> Result<(), slint::PlatformError> {
                     ui.set_backend_status(match result {
                         Ok(()) if ready => status.into(),
                         Ok(()) => "Installed — reconnect controllers".into(),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => e.to_string().into(),
                         Err(e) => format!("Install failed: {e}").into(),
                     });
                 });
@@ -583,6 +584,21 @@ fn install_backend() -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     {
         return pc_output::pearbus::install();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use pc_output::macos_ext::{activate, Activation};
+        return match activate() {
+            Activation::Activated => Ok(()),
+            Activation::NeedsApproval => Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Allow PearController in System Settings › General › Login Items & Extensions",
+            )),
+            Activation::NeedsReboot => {
+                Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "Restart your Mac to finish installing"))
+            }
+            Activation::Failed(e) => Err(std::io::Error::other(e)),
+        };
     }
     #[allow(unreachable_code)]
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no installer on this platform"))
