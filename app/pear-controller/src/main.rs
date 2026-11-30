@@ -41,6 +41,8 @@ fn main() {
             let r = pc_output::install::uninstall_elevated();
             std::process::exit(pc_output::install::exit_code(&r));
         }
+        #[cfg(target_os = "macos")]
+        Some("--xbox360") => xbox360_cli(&args[1..]),
         Some("--help" | "-h") => {
             println!("usage: PearController [--headless | --monitor [seconds] | --summary | --install-driver | --uninstall-driver]");
         }
@@ -65,6 +67,41 @@ pub(crate) fn effective_hide(setting: bool) -> bool {
         return true;
     }
     setting && pc_output::backend_available()
+}
+
+/// `--xbox360 [<app or bundle id> on|off]`: Apple's per-game Xbox 360 mode.
+#[cfg(target_os = "macos")]
+fn xbox360_cli(args: &[String]) {
+    use pc_output::macos_games as games;
+    match args {
+        [] => match games::games() {
+            Ok(list) => {
+                for g in list {
+                    println!("{:<40} {:<32} {}", g.title, g.bundle_id, if g.xbox360 { "Xbox 360" } else { "off" });
+                }
+            }
+            Err(e) => eprintln!("{e}"),
+        },
+        [app, mode] if mode == "on" || mode == "off" => {
+            let apps = games::installed_apps();
+            let found = apps.iter().find(|a| a.bundle_id == *app || a.name.eq_ignore_ascii_case(app));
+            let (bundle, title) = match found {
+                Some(a) => (a.bundle_id.clone(), a.name.clone()),
+                None => (app.clone(), app.clone()),
+            };
+            match games::set_xbox360_and_wait(&bundle, &title, mode == "on", 5.0) {
+                Ok(()) => println!("{title} ({bundle}): Xbox 360 mode {mode}"),
+                Err(e) => {
+                    eprintln!("{title}: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: PearController --xbox360 [<app name or bundle id> on|off]");
+            std::process::exit(2);
+        }
+    }
 }
 
 #[cfg(windows)]

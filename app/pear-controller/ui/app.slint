@@ -32,6 +32,12 @@ export struct DeviceRow {
     rumble-scale: float,
 }
 
+export struct GameRow {
+    title: string,
+    bundle: string,
+    xbox360: bool,
+}
+
 export struct KbmBind {
     key: string,
     target: int,
@@ -246,6 +252,14 @@ export component AppWindow inherits Window {
     callback kbm-set-mouse-stick(int);
     callback kbm-set-bind(int, int);
     callback kbm-reset();
+
+    // Apple's per-game Xbox 360 mode (macOS).
+    in property <bool> games-supported;
+    in property <[GameRow]> games;
+    in property <[string]> installable-apps;
+    in property <string> games-status;
+    callback games-set(int, bool);
+    callback games-add(int);
 
     property <DeviceRow> cur: devices[selected];
     property <bool> has-device: devices.length > 0;
@@ -619,6 +633,67 @@ export component AppWindow inherits Window {
                                 model: root.kbm-targets;
                                 current-index: b.target;
                                 selected(v) => { root.kbm-set-bind(i, self.current-index); }
+                            }
+                        }
+                    }
+                }
+            }
+            Tab {
+                title: "Games";
+                ScrollView {
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+                        alignment: start;
+                        Text {
+                            text: "Xbox controller mode per game";
+                            font-size: 15px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.games-supported
+                                ? "macOS shows your controller to the selected games as an Xbox 360 controller (Apple's built-in compatibility mode — no driver or permission needed). Takes effect the next time the game starts."
+                                : "Available on macOS 14 and newer.";
+                            wrap: word-wrap;
+                            font-size: 12px;
+                            color: Palette.foreground.with-alpha(0.65);
+                        }
+                        if root.games-status != "": Text {
+                            text: root.games-status;
+                            color: #d29922;
+                            wrap: word-wrap;
+                        }
+                        if root.games-supported: HorizontalLayout {
+                            spacing: 10px;
+                            add-combo := ComboBox {
+                                horizontal-stretch: 1;
+                                model: root.installable-apps;
+                            }
+                            Button {
+                                text: "Add game";
+                                primary: true;
+                                clicked => { root.games-add(add-combo.current-index); }
+                            }
+                        }
+                        for g[i] in root.games: Rectangle {
+                            height: 52px;
+                            border-radius: 8px;
+                            background: Palette.alternate-background;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Text { text: g.title; font-weight: 600; }
+                                    Text { text: g.bundle; font-size: 11px; color: Palette.foreground.with-alpha(0.55); }
+                                }
+                                Switch {
+                                    text: "Xbox 360";
+                                    checked: g.xbox360;
+                                    toggled => { root.games-set(i, self.checked); }
+                                }
                             }
                         }
                     }

@@ -206,8 +206,8 @@ impl Device {
         if handle.is_null() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "macOS refused the virtual controller: this build is not signed with the CoreHID \
-                 virtual-device entitlement (or macOS is older than 15)",
+                "no system-wide virtual controller on macOS without Apple's entitlement — \
+                 use the Games tab for Xbox mode per game",
             ));
         }
         Ok(Self(handle))

@@ -48,8 +48,10 @@ fn backend_status() -> (bool, String) {
         "udev rule needed"
     } else if cfg!(target_os = "windows") {
         "PearBus driver not installed"
+    } else if cfg!(target_os = "macos") {
+        return (true, "Xbox mode per game: Games tab".into());
     } else {
-        "Virtual controllers need the signed macOS build"
+        "Virtual controllers unavailable"
     };
     (false, s.into())
 }
@@ -560,6 +562,9 @@ pub fn run(demo: bool) -> Result<(), slint::PlatformError> {
         });
     }
 
+    #[cfg(target_os = "macos")]
+    setup_games(&ui);
+
     let timer = slint::Timer::default();
     {
         let st = Rc::clone(&state);
@@ -628,4 +633,81 @@ fn spawn_demo(sink: std::sync::Arc<dyn pc_input::Sink>) {
             std::thread::sleep(Duration::from_millis(4));
         }
     });
+}
+
+/// Games tab: Apple's per-game Xbox 360 compatibility mode.
+#[cfg(target_os = "macos")]
+fn setup_games(ui: &AppWindow) {
+    use pc_output::macos_games as games;
+    if !games::available() {
+        return;
+    }
+    ui.set_games_supported(true);
+    let apps = Rc::new(games::installed_apps());
+    let names: Vec<SharedString> = apps.iter().map(|a| a.name.as_str().into()).collect();
+    ui.set_installable_apps(ModelRc::new(VecModel::from(names)));
+    let list: Rc<RefCell<Vec<games::Game>>> = Rc::new(RefCell::new(Vec::new()));
+
+    // Read the saved settings back from macOS and show them.
+    let refresh = {
+        let (list, weak) = (Rc::clone(&list), ui.as_weak());
+        Rc::new(move |expect: Option<(String, bool)>| {
+            let Some(ui) = weak.upgrade() else { return };
+            match games::games() {
+                Ok(g) => {
+                    let status = match &expect {
+                        Some((bundle, on)) if !g.iter().any(|x| &x.bundle_id == bundle && x.xbox360 == *on) => {
+                            "macOS did not save the change — try again".into()
+                        }
+                        _ => SharedString::new(),
+                    };
+                    ui.set_games_status(status);
+                    let rows: Vec<GameRow> = g
+                        .iter()
+                        .map(|x| GameRow {
+                            title: x.title.as_str().into(),
+                            bundle: x.bundle_id.as_str().into(),
+                            xbox360: x.xbox360,
+                        })
+                        .collect();
+                    ui.set_games(ModelRc::new(VecModel::from(rows)));
+                    *list.borrow_mut() = g;
+                }
+                Err(e) => ui.set_games_status(e.to_string().into()),
+            }
+        })
+    };
+    refresh(None);
+
+    // Changes are saved by macOS on this (main) thread's run loop; check back shortly.
+    let apply = {
+        let (refresh, weak) = (Rc::clone(&refresh), ui.as_weak());
+        Rc::new(move |bundle: String, title: String, on: bool| {
+            if let Err(e) = games::set_xbox360(&bundle, &title, on) {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_games_status(e.to_string().into());
+                }
+                return;
+            }
+            let refresh = Rc::clone(&refresh);
+            slint::Timer::single_shot(Duration::from_millis(1500), move || refresh(Some((bundle, on))));
+        })
+    };
+    {
+        let (list, apply) = (Rc::clone(&list), Rc::clone(&apply));
+        ui.on_games_set(move |row, on| {
+            let game = list.borrow().get(row as usize).cloned();
+            if let Some(g) = game {
+                apply(g.bundle_id, g.title, on);
+            }
+        });
+    }
+    {
+        let (apps, apply) = (Rc::clone(&apps), Rc::clone(&apply));
+        ui.on_games_add(move |index| {
+            if let Some(a) = apps.get(index as usize) {
+                apply(a.bundle_id.clone(), a.name.clone(), true);
+            }
+        });
+    }
 }
