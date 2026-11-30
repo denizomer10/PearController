@@ -44,11 +44,12 @@ pub trait Backend: Send {
     fn apis(&self) -> &'static [&'static str];
 }
 
-static HIDE_PHYSICAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static HIDE_PHYSICAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Hide physical controllers from other applications while PearController
-/// reads them (Linux: exclusive `EVIOCGRAB` of their evdev nodes), so games
-/// see only the virtual controller.
+/// reads them (Linux: exclusive `EVIOCGRAB` of their evdev nodes; macOS:
+/// IOHIDManager seize), so games see only the virtual controller. Takes
+/// effect for devices opened afterwards (macOS: when the backend starts).
 pub fn set_hide_physical(on: bool) {
     HIDE_PHYSICAL.store(on, std::sync::atomic::Ordering::Relaxed);
 }

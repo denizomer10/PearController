@@ -358,7 +358,7 @@ pub fn run(demo: bool) -> Result<(), slint::PlatformError> {
         eprintln!("settings: {w}");
     }
     settings.ensure_kbm_profile();
-    pc_input::set_hide_physical(settings.general.hide_physical);
+    pc_input::set_hide_physical(crate::effective_hide(settings.general.hide_physical));
     pc_input::set_high_priority(settings.general.high_priority);
     let refresh_hz = settings.general.ui_refresh_hz.clamp(10, 240);
     let start_minimized = settings.general.start_minimized;
@@ -549,7 +549,7 @@ pub fn run(demo: bool) -> Result<(), slint::PlatformError> {
     {
         let st = Rc::clone(&state);
         ui.on_set_general(move |minimized, hide, high| {
-            pc_input::set_hide_physical(hide);
+            pc_input::set_hide_physical(crate::effective_hide(hide));
             pc_input::set_high_priority(high);
             let mut s = st.settings.borrow_mut();
             s.general.start_minimized = minimized;

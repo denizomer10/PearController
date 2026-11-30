@@ -57,6 +57,16 @@ fn main() {
     }
 }
 
+/// Hide physical pads only when a virtual controller can replace them:
+/// otherwise games would be left with no controller at all.
+/// `PEARCONTROLLER_FORCE_HIDE=1` forces it (testing).
+pub(crate) fn effective_hide(setting: bool) -> bool {
+    if std::env::var("PEARCONTROLLER_FORCE_HIDE").is_ok_and(|v| v == "1") {
+        return true;
+    }
+    setting && pc_output::backend_available()
+}
+
 #[cfg(windows)]
 fn attach_console() {
     extern "system" {
@@ -75,7 +85,7 @@ fn headless() {
     for w in &warnings {
         eprintln!("settings: {w}");
     }
-    pc_input::set_hide_physical(settings.general.hide_physical);
+    pc_input::set_hide_physical(effective_hide(settings.general.hide_physical));
     pc_input::set_high_priority(settings.general.high_priority);
     let kbm_profile = settings.kbm.clone();
     let engine = pc_engine::Engine::new(settings);
@@ -220,6 +230,8 @@ impl Sink for Monitor {
 }
 
 fn monitor(seconds: Option<u64>) {
+    // Monitoring only reads: never hide controllers unless forced for testing.
+    pc_input::set_hide_physical(effective_hide(false));
     println!("PearController monitor on {} — connect a controller (Ctrl+C to quit)", pc_platform::PLATFORM);
     let sink = Arc::new(Monitor { devices: Mutex::new(HashMap::new()) });
     let backend = match pc_input::start(sink) {

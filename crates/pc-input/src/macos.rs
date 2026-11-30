@@ -324,7 +324,16 @@ impl HidBackend {
             let current = CFRunLoopGetCurrent();
             rl.store(current as usize, Ordering::Release);
             IOHIDManagerScheduleWithRunLoop(manager, current, kCFRunLoopDefaultMode);
-            let rc = IOHIDManagerOpen(manager, 0);
+            // Hiding: open every pad exclusively (seize), so games, Steam and
+            // GameController see only PearController's virtual controller.
+            const SEIZE: u32 = 0x01; // kIOHIDOptionsTypeSeizeDevice
+            let mut rc = if crate::hide_physical() { IOHIDManagerOpen(manager, SEIZE) } else { -1 };
+            if crate::hide_physical() && std::env::var_os("PEARCONTROLLER_DEBUG").is_some() {
+                eprintln!("pc-input: IOHIDManagerOpen(seize) = {rc:#x}");
+            }
+            if rc != 0 {
+                rc = IOHIDManagerOpen(manager, 0);
+            }
             let _ = tx.send(if rc == 0 { Ok(()) } else { Err(format!("IOHIDManagerOpen failed: {rc:#x}")) });
             while r.load(Ordering::Acquire) {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, false);
