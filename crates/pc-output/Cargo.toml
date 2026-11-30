@@ -1,6 +1,6 @@
 [package]
 name = "pc-output"
-description = "PearController virtual controller backends (Windows PearBus driver client, Linux uinput/uhid, macOS DriverKit client)"
+description = "PearController virtual controller backends (Windows PearBus driver client, Linux uinput/uhid, macOS CoreHID)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

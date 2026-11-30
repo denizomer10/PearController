@@ -49,9 +49,14 @@ fn backend_status() -> (bool, String) {
     } else if cfg!(target_os = "windows") {
         "PearBus driver not installed"
     } else {
-        "Driver extension not installed"
+        "Virtual controllers need the signed macOS build"
     };
     (false, s.into())
+}
+
+/// Whether this build can install its virtual-controller backend.
+fn can_install() -> bool {
+    cfg!(any(target_os = "linux", target_os = "windows"))
 }
 
 /// Plain-Rust copy of a row, compared to skip redundant model updates.
@@ -65,8 +70,8 @@ struct RowKey {
     profile: (i32, bool, [u32; 3], bool, u32),
 }
 
-fn row_key(d: &DeviceSummary, profile: &Profile, emulation: bool, outputs: &[OutputKind]) -> RowKey {
-    let input = &d.view.input;
+fn row_key(d: &DeviceSummary, profile: &Profile, emulation: bool, outputs: &[OutputKind], show_output: bool) -> RowKey {
+    let input = if show_output { &d.view.output } else { &d.view.input };
     let status = if d.paired {
         "Paired".to_string()
     } else if !d.enabled {
@@ -308,12 +313,13 @@ impl State {
     fn refresh(&self, ui: &AppWindow) {
         let devices = self.engine.devices();
         let emulation = self.engine.emulation();
+        let show_output = ui.get_show_output();
         let settings = self.settings.borrow();
         let new: Vec<RowKey> = devices
             .iter()
             .map(|d| {
                 let (p, _) = settings.profile_for(d.info.vendor_id, d.info.product_id, &d.info.id);
-                row_key(d, p, emulation, &self.outputs)
+                row_key(d, p, emulation, &self.outputs, show_output)
             })
             .collect();
         drop(settings);
@@ -390,7 +396,7 @@ pub fn run(demo: bool) -> Result<(), slint::PlatformError> {
     }
     ui.set_backend_ready(ready);
     ui.set_backend_status(status.into());
-    ui.set_can_install(cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")));
+    ui.set_can_install(can_install());
     ui.set_start_minimized(settings.general.start_minimized);
     ui.set_hide_physical(settings.general.hide_physical);
     ui.set_high_priority(settings.general.high_priority);
@@ -584,21 +590,6 @@ fn install_backend() -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     {
         return pc_output::pearbus::install();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use pc_output::macos_ext::{activate, Activation};
-        return match activate() {
-            Activation::Activated => Ok(()),
-            Activation::NeedsApproval => Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "Allow PearController in System Settings › General › Login Items & Extensions",
-            )),
-            Activation::NeedsReboot => {
-                Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "Restart your Mac to finish installing"))
-            }
-            Activation::Failed(e) => Err(std::io::Error::other(e)),
-        };
     }
     #[allow(unreachable_code)]
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no installer on this platform"))

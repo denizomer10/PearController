@@ -205,6 +205,8 @@ export component AppWindow inherits Window {
     in-out property <[DeviceRow]> devices;
     in-out property <int> selected: 0;
     in-out property <int> tab: 0;
+    /// Live view shows the translated output ("what games see") instead of the raw input.
+    in-out property <bool> show-output: false;
     in-out property <bool> emulation: true;
     in property <bool> backend-ready;
     in property <string> backend-status;
@@ -379,6 +381,20 @@ export component AppWindow inherits Window {
                                     wrap: word-wrap;
                                 }
                                 // Live view
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: root.show-output ? "Showing what games see (" + root.outputs[root.cur.output-index] + ")" : "Showing the controller's own input";
+                                        font-size: 12px;
+                                        color: Palette.foreground.with-alpha(0.65);
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Switch {
+                                        text: "What games see";
+                                        checked <=> root.show-output;
+                                    }
+                                }
                                 HorizontalLayout {
                                     spacing: 22px;
                                     alignment: start;

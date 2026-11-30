@@ -9,9 +9,9 @@
 //!   virtual USB devices: XUSB (Xbox 360 and Xbox One identities, XInput),
 //!   HID (DualSense, DualShock 4, Switch Pro). [`usb`] defines them; this
 //!   crate is the driver's user-mode client and installer.
-//! * **macOS** — the PearHID DriverKit extension publishes virtual HID
-//!   controllers (Xbox Wireless over Bluetooth, DualSense, DualShock 4,
-//!   Switch Pro); [`macos`] is its client, [`macos_ext`] installs it.
+//! * **macOS** — Apple's CoreHID publishes virtual HID controllers (Xbox
+//!   Wireless over Bluetooth, DualSense, DualShock 4, Switch Pro) with no
+//!   driver; needs the `com.apple.developer.hid.virtual.device` entitlement.
 
 #[cfg(target_os = "windows")]
 pub mod install;
@@ -19,8 +19,6 @@ pub mod install;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
-#[cfg(target_os = "macos")]
-pub mod macos_ext;
 #[cfg(target_os = "windows")]
 pub mod pearbus;
 pub mod usb;
@@ -51,7 +49,7 @@ pub fn requirement() -> &'static str {
     } else if cfg!(target_os = "windows") {
         "PearBus driver (installed by PearController on first run; needs one administrator prompt)"
     } else if cfg!(target_os = "macos") {
-        "PearController driver extension (approved once in System Settings › General › Login Items & Extensions)"
+        "macOS 15+ and a PearController build signed with Apple's virtual HID device entitlement"
     } else {
         "unsupported platform"
     }
@@ -96,7 +94,7 @@ pub fn create(kind: OutputKind, index: u8) -> std::io::Result<Box<dyn VirtualPad
         let _ = (kind, index);
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "system-wide virtual controllers need the PearController DriverKit extension on macOS",
+            "virtual controllers are not supported on this platform",
         ))
     }
 }

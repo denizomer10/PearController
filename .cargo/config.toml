@@ -1,0 +1,4 @@
+[env]
+# Matches LSMinimumSystemVersion. Below 12.0 the SDK's Swift Concurrency stub
+# resolves to an @rpath copy that does not exist on the system.
+MACOSX_DEPLOYMENT_TARGET = "13.0"

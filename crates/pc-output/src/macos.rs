@@ -1,18 +1,19 @@
-//! macOS virtual controllers through the PearHID DriverKit extension.
+//! macOS virtual controllers through Apple's CoreHID (`HIDVirtualDevice`).
 //!
-//! The extension (`drivers/pearhid-macos`, C++ as DriverKit requires) is a
-//! thin, generic virtual-HID host: PearController sends each device's
-//! identity (vendor/product ids, names, HID report descriptor, feature
-//! reports), then input reports; host output (rumble, LEDs, feature writes)
-//! is polled back. All controller behaviour stays here in Rust:
+//! No driver or system extension: CoreHID (macOS 15+) publishes virtual HID
+//! devices directly, through a small Swift bridge (`macos/VirtualHID.swift`,
+//! CoreHID has no C API). PearController hands it each device's identity
+//! (vendor/product ids, names, HID report descriptor, feature reports) and
+//! its input reports; host output (rumble, LEDs, feature writes) comes back
+//! for the Rust emulation:
 //!
 //! * DualSense, DualShock 4, Switch Pro — the same HID emulation as the
 //!   PearBus USB identities ([`crate::usb::UsbDevice`]);
 //! * Xbox One / Xbox 360 — an Xbox Wireless Controller over Bluetooth HID
 //!   (the identity macOS games and SDL know).
 //!
-//! Devices belong to the connection that created them, so they disappear
-//! when PearController exits.
+//! Apple requires the `com.apple.developer.hid.virtual.device` entitlement;
+//! unsigned builds cannot create devices (see [`available`]).
 
 use crate::usb::UsbDevice;
 use pc_core::io::{Feedback, VirtualPad};
@@ -26,12 +27,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub const PROTOCOL_VERSION: u32 = 1;
-const SEL_VERSION: u32 = 0;
-const SEL_CREATE: u32 = 1;
-const SEL_DESTROY: u32 = 2;
-const SEL_SEND: u32 = 3;
-const SEL_POLL: u32 = 4;
 const MAX_OUTPUT: usize = 512;
 
 /// The identity the extension needs to publish a HID device.
@@ -48,36 +43,6 @@ pub struct HidIdentity {
     pub serial_number: String,
     pub descriptor: Vec<u8>,
     pub features: Vec<(u8, Vec<u8>)>,
-}
-
-impl HidIdentity {
-    /// Wire form understood by `PearHIDParseIdentity` (see `PearHIDShared.h`).
-    pub fn encode(&self) -> Vec<u8> {
-        let mut v = Vec::with_capacity(64 + self.descriptor.len());
-        v.extend_from_slice(b"PHID");
-        v.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
-        v.extend_from_slice(&self.serial.to_le_bytes());
-        v.extend_from_slice(&self.vendor_id.to_le_bytes());
-        v.extend_from_slice(&self.product_id.to_le_bytes());
-        v.extend_from_slice(&self.version.to_le_bytes());
-        v.push(self.transport);
-        v.push(0); // country code
-        v.extend_from_slice(&(self.descriptor.len() as u16).to_le_bytes());
-        let features: Vec<_> = self.features.iter().take(16).collect();
-        v.extend_from_slice(&(features.len() as u16).to_le_bytes());
-        for s in [&self.manufacturer, &self.product, &self.serial_number] {
-            let b = &s.as_bytes()[..s.len().min(60)];
-            v.push(b.len() as u8);
-            v.extend_from_slice(b);
-        }
-        v.extend_from_slice(&self.descriptor);
-        for (id, data) in features {
-            v.push(*id);
-            v.extend_from_slice(&(data.len() as u16).to_le_bytes());
-            v.extend_from_slice(data);
-        }
-        v
-    }
 }
 
 enum Emu {
@@ -145,156 +110,158 @@ fn identity_for(kind: OutputKind, serial: u32) -> Option<(HidIdentity, Emu)> {
     }
 }
 
-// ------------------------------------------------------------------- IOKit
-
-type KernReturn = i32;
-type MachPort = u32;
-
-#[link(name = "IOKit", kind = "framework")]
-extern "C" {
-    fn IOServiceNameMatching(name: *const c_char) -> *mut c_void;
-    fn IOServiceGetMatchingService(main_port: MachPort, matching: *mut c_void) -> u32;
-    fn IOServiceOpen(service: u32, task: MachPort, kind: u32, connect: *mut u32) -> KernReturn;
-    fn IOServiceClose(connect: u32) -> KernReturn;
-    fn IOObjectRelease(object: u32) -> KernReturn;
-    #[allow(clippy::too_many_arguments)]
-    fn IOConnectCallMethod(
-        connection: u32,
-        selector: u32,
-        input: *const u64,
-        input_count: u32,
-        input_struct: *const c_void,
-        input_struct_size: usize,
-        output: *mut u64,
-        output_count: *mut u32,
-        output_struct: *mut c_void,
-        output_struct_size: *mut usize,
-    ) -> KernReturn;
-}
+// ------------------------------------------------------------- CoreHID bridge
 
 extern "C" {
-    static mach_task_self_: MachPort;
+    fn pc_vhid_create(
+        descriptor: *const u8,
+        descriptor_len: usize,
+        vendor_id: u32,
+        product_id: u32,
+        version: u32,
+        transport: u8,
+        product: *const c_char,
+        manufacturer: *const c_char,
+        serial: *const c_char,
+        features: *const u8,
+        features_len: usize,
+    ) -> *mut c_void;
+    fn pc_vhid_send(handle: *mut c_void, data: *const u8, len: usize) -> i32;
+    fn pc_vhid_poll(handle: *mut c_void, out: *mut u8, capacity: usize, kind: *mut u8, report_id: *mut u8) -> isize;
+    fn pc_vhid_destroy(handle: *mut c_void);
 }
 
-fn kr_error(what: &str, kr: KernReturn) -> std::io::Error {
-    std::io::Error::other(format!("{what} failed (IOKit {kr:#x})"))
+#[link(name = "Security", kind = "framework")]
+extern "C" {
+    fn SecTaskCreateFromSelf(allocator: *const c_void) -> *const c_void;
+    fn SecTaskCopyValueForEntitlement(
+        task: *const c_void,
+        entitlement: *const c_void,
+        error: *mut c_void,
+    ) -> *const c_void;
 }
 
-/// One user-client connection to the PearHID extension.
-struct Connection(u32);
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFStringCreateWithCString(alloc: *const c_void, s: *const c_char, encoding: u32) -> *const c_void;
+    fn CFRelease(cf: *const c_void);
+}
 
-impl Connection {
-    fn open() -> std::io::Result<Self> {
-        unsafe {
-            let service = IOServiceGetMatchingService(0, IOServiceNameMatching(c"PearHIDDriver".as_ptr()));
-            if service == 0 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "PearController driver extension is not installed",
-                ));
-            }
-            let mut connect = 0u32;
-            let kr = IOServiceOpen(service, mach_task_self_, 0, &mut connect);
-            IOObjectRelease(service);
-            if kr != 0 {
-                return Err(kr_error("opening the driver extension", kr));
-            }
-            Ok(Self(connect))
+/// Entitlement CoreHID requires for virtual devices.
+pub const ENTITLEMENT: &str = "com.apple.developer.hid.virtual.device";
+
+/// Whether this build may create virtual HID devices (signed with the
+/// CoreHID virtual-device entitlement).
+pub fn available() -> bool {
+    unsafe {
+        let task = SecTaskCreateFromSelf(std::ptr::null());
+        if task.is_null() {
+            return false;
         }
+        let name = std::ffi::CString::new(ENTITLEMENT).unwrap();
+        let key = CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), 0x0800_0100);
+        let value = SecTaskCopyValueForEntitlement(task, key, std::ptr::null_mut());
+        let granted = !value.is_null();
+        if granted {
+            CFRelease(value);
+        }
+        CFRelease(key);
+        CFRelease(task);
+        granted
     }
+}
 
-    fn call(
-        &self,
-        selector: u32,
-        scalars: &[u64],
-        input: &[u8],
-        output: Option<&mut [u8]>,
-    ) -> Result<usize, KernReturn> {
-        let mut scalar_out = [0u64; 1];
-        let mut scalar_count = if selector == SEL_VERSION { 1u32 } else { 0 };
-        let (out_ptr, mut out_len) = match output {
-            Some(b) => (b.as_mut_ptr().cast::<c_void>(), b.len()),
-            None => (std::ptr::null_mut(), 0),
-        };
-        let kr = unsafe {
-            IOConnectCallMethod(
-                self.0,
-                selector,
-                scalars.as_ptr(),
-                scalars.len() as u32,
-                input.as_ptr().cast(),
-                input.len(),
-                scalar_out.as_mut_ptr(),
-                &mut scalar_count,
-                out_ptr,
-                &mut out_len,
+/// A CoreHID virtual device handle.
+struct Device(*mut c_void);
+
+// The bridge serializes access internally (actor + lock).
+unsafe impl Send for Device {}
+unsafe impl Sync for Device {}
+
+impl Device {
+    fn create(id: &HidIdentity) -> std::io::Result<Self> {
+        let cstr = |s: &str| std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default();
+        let (product, manufacturer, serial) = (cstr(&id.product), cstr(&id.manufacturer), cstr(&id.serial_number));
+        let mut features = Vec::new();
+        for (rid, data) in &id.features {
+            features.push(*rid);
+            features.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            features.extend_from_slice(data);
+        }
+        let handle = unsafe {
+            pc_vhid_create(
+                id.descriptor.as_ptr(),
+                id.descriptor.len(),
+                id.vendor_id as u32,
+                id.product_id as u32,
+                id.version as u32,
+                id.transport,
+                product.as_ptr(),
+                manufacturer.as_ptr(),
+                serial.as_ptr(),
+                features.as_ptr(),
+                features.len(),
             )
         };
-        if kr != 0 {
-            return Err(kr);
+        if handle.is_null() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "macOS refused the virtual controller: this build is not signed with the CoreHID \
+                 virtual-device entitlement (or macOS is older than 15)",
+            ));
         }
-        Ok(if selector == SEL_VERSION { scalar_out[0] as usize } else { out_len })
+        Ok(Self(handle))
     }
 
-    fn version(&self) -> Option<u32> {
-        self.call(SEL_VERSION, &[], &[], None).ok().map(|v| v as u32)
+    fn send(&self, report: &[u8]) -> std::io::Result<()> {
+        match unsafe { pc_vhid_send(self.0, report.as_ptr(), report.len()) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::other("CoreHID rejected the report")),
+        }
+    }
+
+    /// Next host → device report: (kind 1 = output / 2 = feature, report id, data).
+    fn poll(&self, buf: &mut [u8]) -> Option<(u8, u8, usize)> {
+        let (mut kind, mut id) = (0u8, 0u8);
+        let n = unsafe { pc_vhid_poll(self.0, buf.as_mut_ptr(), buf.len(), &mut kind, &mut id) };
+        (n >= 0).then_some((kind, id, n as usize))
     }
 }
 
-impl Drop for Connection {
+impl Drop for Device {
     fn drop(&mut self) {
-        unsafe { IOServiceClose(self.0) };
+        unsafe { pc_vhid_destroy(self.0) };
     }
-}
-
-/// Whether the extension is running and speaks our protocol.
-pub fn available() -> bool {
-    Connection::open().ok().and_then(|c| c.version()) == Some(PROTOCOL_VERSION)
 }
 
 static NEXT_SERIAL: AtomicU32 = AtomicU32::new(1);
 
 struct Shared {
-    conn: Connection,
-    serial: u32,
+    device: Device,
     emu: Mutex<Emu>,
     last: Mutex<PadState>,
     feedback: Mutex<VecDeque<Feedback>>,
     running: AtomicBool,
 }
 
-impl Shared {
-    fn send(&self, report: &[u8]) -> std::io::Result<()> {
-        let mut packet = Vec::with_capacity(4 + report.len());
-        packet.extend_from_slice(&self.serial.to_le_bytes());
-        packet.extend_from_slice(report);
-        self.conn.call(SEL_SEND, &[], &packet, None).map(|_| ()).map_err(|kr| kr_error("sending a report", kr))
-    }
-}
-
-/// Picks up host output (rumble, LEDs, Switch subcommands) every few ms.
+/// Turns host output (rumble, LEDs, Switch subcommands) into feedback/replies.
 fn poller(shared: Arc<Shared>) {
-    let mut buf = vec![0u8; 8 + MAX_OUTPUT];
+    let mut buf = vec![0u8; MAX_OUTPUT];
     while shared.running.load(Ordering::Acquire) {
-        let Ok(n) = shared.conn.call(SEL_POLL, &[], &[], Some(&mut buf)) else { break };
-        let serial = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-        if n < 8 || serial != shared.serial {
+        let Some((ty, id, len)) = shared.device.poll(&mut buf) else {
             std::thread::sleep(Duration::from_millis(4));
             continue;
-        }
-        let (ty, id) = (buf[4], buf[5]);
-        let len = (u16::from_le_bytes([buf[6], buf[7]]) as usize).min(n - 8);
-        let mut data = buf[8..8 + len].to_vec();
+        };
+        let mut data = buf[..len].to_vec();
         if id != 0 && data.first() != Some(&id) {
             data.insert(0, id);
         }
-        // IOHIDReportType: 1 = output, 2 = feature.
         let kind = if ty == 2 { OutKind::SetReport } else { OutKind::Interrupt };
         let out = Output { kind, target: id, data };
         let state = *shared.last.lock().unwrap();
         let (replies, fb) = shared.emu.lock().unwrap().handle_output(&out, &state);
         for r in replies {
-            let _ = shared.send(&r);
+            let _ = shared.device.send(&r);
         }
         if !fb.is_empty() {
             let mut q = shared.feedback.lock().unwrap();
@@ -306,7 +273,7 @@ fn poller(shared: Arc<Shared>) {
     }
 }
 
-/// A controller published by the PearHID extension.
+/// A controller published through CoreHID.
 pub struct MacHidPad {
     kind: OutputKind,
     shared: Arc<Shared>,
@@ -315,30 +282,19 @@ pub struct MacHidPad {
 
 impl MacHidPad {
     pub fn create(kind: OutputKind) -> std::io::Result<Self> {
-        let conn = Connection::open()?;
-        match conn.version() {
-            Some(PROTOCOL_VERSION) => {}
-            v => {
-                return Err(std::io::Error::other(format!(
-                    "driver extension protocol {v:?}, PearController needs {PROTOCOL_VERSION} — update the extension"
-                )))
-            }
-        }
         let serial = (std::process::id() & 0xFFFF) << 16 | (NEXT_SERIAL.fetch_add(1, Ordering::Relaxed) & 0xFFFF);
         let (identity, emu) = identity_for(kind, serial)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Unsupported, "no HID identity for this output"))?;
-        conn.call(SEL_CREATE, &[], &identity.encode(), None)
-            .map_err(|kr| kr_error("creating the virtual controller", kr))?;
+        let device = Device::create(&identity)?;
         let shared = Arc::new(Shared {
-            conn,
-            serial,
+            device,
             emu: Mutex::new(emu),
             last: Mutex::new(PadState::default()),
             feedback: Mutex::new(VecDeque::new()),
             running: AtomicBool::new(true),
         });
         let sh = Arc::clone(&shared);
-        let poller = std::thread::Builder::new().name("pc-output-pearhid".into()).spawn(move || poller(sh))?;
+        let poller = std::thread::Builder::new().name("pc-output-corehid".into()).spawn(move || poller(sh))?;
         Ok(Self { kind, shared, poller: Some(poller) })
     }
 }
@@ -352,7 +308,7 @@ impl VirtualPad for MacHidPad {
         *self.shared.last.lock().unwrap() = *s;
         let report = self.shared.emu.lock().unwrap().input_report(s);
         match report {
-            Some(r) => self.shared.send(&r),
+            Some(r) => self.shared.device.send(&r),
             None => Ok(()),
         }
     }
@@ -368,7 +324,6 @@ impl Drop for MacHidPad {
         if let Some(t) = self.poller.take() {
             let _ = t.join();
         }
-        let _ = self.shared.conn.call(SEL_DESTROY, &[self.shared.serial as u64], &[], None);
     }
 }
 
@@ -381,7 +336,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn identities_encode_for_the_extension() {
+    fn identities_for_every_output() {
         for kind in [
             OutputKind::XboxOne,
             OutputKind::Xbox360,
@@ -390,17 +345,20 @@ mod tests {
             OutputKind::SwitchPro,
         ] {
             let (id, _) = identity_for(kind, 0x1234_0001).unwrap();
-            let b = id.encode();
-            assert_eq!(&b[..4], b"PHID");
-            assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()), 0x1234_0001);
-            assert_eq!(u16::from_le_bytes([b[20], b[21]]) as usize, id.descriptor.len());
-            assert!(!id.descriptor.is_empty() && id.features.len() <= 16, "{kind:?}");
-            // Strings, descriptor and features account for the whole packet.
-            let strings: usize = [&id.manufacturer, &id.product, &id.serial_number].iter().map(|s| 1 + s.len()).sum();
-            let features: usize = id.features.iter().map(|(_, d)| 3 + d.len()).sum();
-            assert_eq!(b.len(), 24 + strings + id.descriptor.len() + features, "{kind:?}");
+            assert!(!id.descriptor.is_empty() && id.vendor_id != 0, "{kind:?}");
+            assert!(
+                id.features.iter().all(|(rid, d)| d.first() == Some(rid)),
+                "{kind:?}: feature data starts with its id"
+            );
         }
         assert!(identity_for(OutputKind::Off, 1).is_none());
+    }
+
+    #[test]
+    fn unsigned_build_cannot_create_devices() {
+        // Test binaries are never signed with the CoreHID entitlement.
+        assert!(!available());
+        assert!(MacHidPad::create(OutputKind::XboxOne).is_err());
     }
 
     #[test]

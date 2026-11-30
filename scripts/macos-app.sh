@@ -1,12 +1,12 @@
 #!/bin/sh
-# Builds dist/PearController.app with the PearHID driver extension embedded.
+# Builds dist/PearController.app.
 #
-#   scripts/macos-app.sh                 ad-hoc signed (runs; the extension needs SIP off + developer mode)
-#   SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
-#   APP_PROFILE=app.provisionprofile DEXT_PROFILE=dext.provisionprofile scripts/macos-app.sh
+#   scripts/macos-app.sh            ad-hoc signed: everything works except virtual controllers
+#   SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" APP_PROFILE=app.provisionprofile scripts/macos-app.sh
 #
-# A distributable build needs an Apple Developer account with the DriverKit
-# entitlements granted for com.pearcontroller.PearHID (see drivers/pearhid-macos/README.md).
+# Virtual controllers use Apple's CoreHID and need the
+# com.apple.developer.hid.virtual.device entitlement, granted by Apple to the
+# developer team and delivered through the provisioning profile.
 set -eu
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -14,12 +14,10 @@ APP=dist/PearController.app
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 
 cargo build --release -p pear-controller
-SIGN_IDENTITY="${SIGN_IDENTITY:-}" PROFILE="${DEXT_PROFILE:-}" drivers/pearhid-macos/build.sh
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Library/SystemExtensions"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/PearController "$APP/Contents/MacOS/PearController"
-cp -R drivers/pearhid-macos/build/com.pearcontroller.PearHID.dext "$APP/Contents/Library/SystemExtensions/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -43,16 +41,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 if [ -n "$SIGN_IDENTITY" ]; then
-  # Installing system extensions is a restricted entitlement: only with a real identity + profile.
   cat > dist/app.entitlements <<ENT
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-	<key>com.apple.developer.system-extension.install</key><true/>
-	<key>com.apple.developer.driverkit.userclient-access</key><array><string>com.pearcontroller.PearHID</string></array>
+	<key>com.apple.developer.hid.virtual.device</key><true/>
 </dict></plist>
 ENT
-  [ -n "${APP_PROFILE:-}" ] && cp "$APP_PROFILE" "$APP/Contents/embedded.provisionprofile"
+  if [ -n "${APP_PROFILE:-}" ]; then cp "$APP_PROFILE" "$APP/Contents/embedded.provisionprofile"; fi
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements dist/app.entitlements "$APP"
 else
   codesign --force --sign - "$APP"
